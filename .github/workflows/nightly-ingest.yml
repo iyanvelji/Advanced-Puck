@@ -2,24 +2,27 @@ name: Nightly NHL & MoneyPuck Ingest
 
 on:
   schedule:
-    # 12:17 AM Mountain Time (automatically adjusts for MST/MDT)
-    - cron: "17 0 * * *"
-      timezone: "America/Edmonton"
-    # 3:17 AM Mountain Time (automatically adjusts for MST/MDT)
-    - cron: "17 3 * * *"
-      timezone: "America/Edmonton"
-  workflow_dispatch: # Lets you trigger a manual run anytime from the Actions tab
+    # 07:17 UTC = 12:17 AM MST (1:17 AM MDT in summer / 1:17 AM CST)
+    - cron: "17 7 * * *"
+    # 10:17 UTC = 3:17 AM MST (4:17 AM MDT in summer / 4:17 AM CST)
+    - cron: "17 10 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: nightly-ingest
+  cancel-in-progress: false
 
 jobs:
   run-ingest:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Wake Render backend
         env:
           RENDER_API_URL: ${{ secrets.RENDER_API_URL }}
         run: |
           echo "Waking Render service..."
-          curl -fsS --retry 12 --retry-delay 10 --retry-all-errors --max-time 30 \
+          curl -fsS --retry 15 --retry-delay 10 --retry-all-errors --max-time 30 \
             "$RENDER_API_URL/api/standings" > /dev/null
           echo "Backend is awake."
 
@@ -28,7 +31,7 @@ jobs:
           RENDER_API_URL: ${{ secrets.RENDER_API_URL }}
           INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
         run: |
-          curl -sS --fail-with-body --max-time 180 \
+          curl -sS --fail-with-body --retry 2 --retry-delay 15 --max-time 180 \
             -X POST "$RENDER_API_URL/api/internal/ingest" \
             -H "X-Ingest-Secret: $INGEST_SECRET"
           echo ""
