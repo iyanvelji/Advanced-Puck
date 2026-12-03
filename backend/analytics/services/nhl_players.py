@@ -100,11 +100,12 @@ def _team_logo_url(team_abbrev: str) -> str:
     return f"https://assets.nhle.com/logos/nhl/svg/{team_abbrev}_dark.svg"
 
 
-def _fetch_rookie_ids(client: httpx.Client, season_id: str) -> set[int]:
-    """Fetch all rookie player IDs for the season across all pages."""
+def _fetch_rookie_ids(
+    client: httpx.Client, season_id: str, game_type: int = 2
+) -> set[int]:
     expressions = [
-        f'seasonId={season_id} and gameTypeId=2 and isRookie="1"',
-        f"seasonId={season_id} and gameTypeId=2 and isRookie=1",
+        f'seasonId={season_id} and gameTypeId={game_type} and isRookie="1"',
+        f"seasonId={season_id} and gameTypeId={game_type} and isRookie=1",
     ]
     sort_spec = [
         {"property": "points", "direction": "DESC"},
@@ -120,13 +121,13 @@ def _fetch_rookie_ids(client: httpx.Client, season_id: str) -> set[int]:
     return set()
 
 
-def fetch_and_store_players(season_id: str | None = None) -> tuple[str, int, int, int]:
-    """
-    Fetch every regular-season skater, rookie, and goalie from
-    api.nhle.com/stats/rest using full pagination and bulk upsert into the DB.
-    """
+def fetch_and_store_players(
+    season_id: str | None = None,
+    game_type: int = 2,
+) -> tuple[str, int, int, int]:
     active_season = _resolve_season_id(season_id)
-    base_expr = f"seasonId={active_season} and gameTypeId=2"
+    game_type = 3 if game_type == 3 else 2
+    base_expr = f"seasonId={active_season} and gameTypeId={game_type}"
 
     skater_sort = [
         {"property": "points", "direction": "DESC"},
@@ -146,7 +147,7 @@ def fetch_and_store_players(season_id: str | None = None) -> tuple[str, int, int
         skater_rows = _fetch_all_pages(
             client, "/skater/summary", base_expr, skater_sort
         )
-        rookie_ids = _fetch_rookie_ids(client, active_season)
+        rookie_ids = _fetch_rookie_ids(client, active_season, game_type)
         goalie_rows = _fetch_all_pages(
             client, "/goalie/summary", base_expr, goalie_sort
         )
@@ -170,6 +171,7 @@ def fetch_and_store_players(season_id: str | None = None) -> tuple[str, int, int
         skater_objects.append(
             SkaterStat(
                 season_id=active_season,
+                game_type=game_type,
                 player_id=int(player_id),
                 full_name=str(item.get("skaterFullName") or "Unknown"),
                 team_abbrevs=team_abbrevs,
@@ -202,6 +204,7 @@ def fetch_and_store_players(season_id: str | None = None) -> tuple[str, int, int
         goalie_objects.append(
             GoalieStat(
                 season_id=active_season,
+                game_type=game_type,
                 player_id=int(player_id),
                 full_name=str(item.get("goalieFullName") or "Unknown"),
                 team_abbrevs=team_abbrevs,
@@ -227,7 +230,7 @@ def fetch_and_store_players(season_id: str | None = None) -> tuple[str, int, int
             SkaterStat.objects.bulk_create(
                 skater_objects,
                 update_conflicts=True,
-                unique_fields=["season_id", "player_id"],
+                unique_fields=["season_id", "game_type", "player_id"],
                 update_fields=[
                     "full_name",
                     "team_abbrevs",
@@ -253,7 +256,7 @@ def fetch_and_store_players(season_id: str | None = None) -> tuple[str, int, int
             GoalieStat.objects.bulk_create(
                 goalie_objects,
                 update_conflicts=True,
-                unique_fields=["season_id", "player_id"],
+                unique_fields=["season_id", "game_type", "player_id"],
                 update_fields=[
                     "full_name",
                     "team_abbrevs",

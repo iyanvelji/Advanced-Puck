@@ -7,9 +7,14 @@ import type {
 } from "../types/teams";
 import PlayerAvatar from "./PlayerAvatar";
 import TeamMoneyPuckSection from "./TeamMoneyPuckSection";
+import type { GameType } from "../types/standings";
 
 interface TeamDetailViewProps {
   teamAbbrev: string;
+  season?: string;
+  gameType?: GameType;
+  hasPlayoffs?: boolean;
+  onChangeGameType?: (gameType: GameType) => void;
   onBack: () => void;
   onSelectPlayer: (playerId: number) => void;
 }
@@ -41,6 +46,10 @@ function formatLocalTime(iso: string): string {
 
 export default function TeamDetailView({
   teamAbbrev,
+  season = "",
+  gameType = 2,
+  hasPlayoffs = false,
+  onChangeGameType,
   onBack,
   onSelectPlayer,
 }: TeamDetailViewProps) {
@@ -60,7 +69,7 @@ export default function TeamDetailView({
     setError("");
     setActiveTab("overview");
 
-    fetchTeamProfile(teamAbbrev)
+    fetchTeamProfile(teamAbbrev, season, gameType)
       .then((res) => {
         if (!ignore) setProfile(res);
       })
@@ -78,7 +87,7 @@ export default function TeamDetailView({
     return () => {
       ignore = true;
     };
-  }, [teamAbbrev]);
+  }, [teamAbbrev, season, gameType]);
 
   const sortedSkaters = useMemo(() => {
     const list: TeamSkaterRow[] = profile?.skaters ?? [];
@@ -155,10 +164,13 @@ export default function TeamDetailView({
     ...periodScoring.flatMap((p) => [p.gf, p.ga]),
   );
 
+  const canTogglePlayoffs = Boolean(onChangeGameType && hasPlayoffs);
+  const noPlayoffStats = gameType === 3 && profile.hasStats === false;
+
   return (
     <div className="space-y-6">
       {/* Top Bar */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <button
           type="button"
           onClick={onBack}
@@ -166,9 +178,30 @@ export default function TeamDetailView({
         >
           ← Back to Standings
         </button>
-        <span className="text-xs font-medium uppercase tracking-widest text-zinc-400">
-          {profile.seasonLabel} Team Analytics
-        </span>
+        <div className="flex flex-wrap items-center gap-3">
+          {canTogglePlayoffs && onChangeGameType && (
+            <div className="inline-flex rounded-xl border border-white/10 bg-[#0b0f17] p-1 text-xs font-semibold">
+              {([2, 3] as GameType[]).map((gt) => (
+                <button
+                  key={gt}
+                  type="button"
+                  onClick={() => onChangeGameType(gt)}
+                  className={`rounded-lg px-3 py-1 transition ${
+                    gameType === gt
+                      ? "border border-sky-400/50 bg-sky-500/15 text-sky-300"
+                      : "border border-transparent text-zinc-400 hover:text-white"
+                  }`}
+                >
+                  {gt === 2 ? "Regular Season" : "Playoffs"}
+                </button>
+              ))}
+            </div>
+          )}
+          <span className="text-xs font-medium uppercase tracking-widest text-zinc-400">
+            {profile.seasonLabel} {gameType === 3 ? "Playoff" : "Team"}{" "}
+            Analytics
+          </span>
+        </div>
       </div>
 
       {/* Team Hero Card */}
@@ -217,73 +250,97 @@ export default function TeamDetailView({
                   {header.teamName}
                 </h1>
                 <p className="mt-1 text-xs uppercase tracking-[0.2em] text-sky-400/80">
-                  {profile.seasonLabel} Regular Season
+                  {profile.seasonLabel}{" "}
+                  {gameType === 3 ? "Stanley Cup Playoffs" : "Regular Season"}
                 </p>
               </div>
             </div>
 
             {/* Quick Splits Box */}
-            <div className="grid grid-cols-2 gap-x-6 gap-y-3 rounded-xl border border-white/10 bg-black/50 px-5 py-4 text-xs tabular-nums sm:grid-cols-4">
-              <div>
-                <p className="uppercase tracking-wider text-zinc-500">Home</p>
-                <p className="mt-0.5 text-sm font-bold text-white">
-                  {header.homeRecord}
-                </p>
+            {/* Quick Splits Box */}
+            {gameType === 2 && (
+              <div className="grid grid-cols-2 gap-x-6 gap-y-3 rounded-xl border border-white/10 bg-black/50 px-5 py-4 text-xs tabular-nums sm:grid-cols-4">
+                <div>
+                  <p className="uppercase tracking-wider text-zinc-500">Home</p>
+                  <p className="mt-0.5 text-sm font-bold text-white">
+                    {header.homeRecord}
+                  </p>
+                </div>
+                <div>
+                  <p className="uppercase tracking-wider text-zinc-500">Away</p>
+                  <p className="mt-0.5 text-sm font-bold text-white">
+                    {header.awayRecord}
+                  </p>
+                </div>
+                <div>
+                  <p className="uppercase tracking-wider text-zinc-500">
+                    Last 10
+                  </p>
+                  <p className="mt-0.5 text-sm font-bold text-white">
+                    {header.l10}
+                  </p>
+                </div>
+                <div>
+                  <p className="uppercase tracking-wider text-zinc-500">
+                    Streak
+                  </p>
+                  <p className="mt-0.5 text-sm font-bold text-sky-400">
+                    {header.streak}
+                  </p>
+                </div>
               </div>
-              <div>
-                <p className="uppercase tracking-wider text-zinc-500">Away</p>
-                <p className="mt-0.5 text-sm font-bold text-white">
-                  {header.awayRecord}
-                </p>
-              </div>
-              <div>
-                <p className="uppercase tracking-wider text-zinc-500">
-                  Last 10
-                </p>
-                <p className="mt-0.5 text-sm font-bold text-white">
-                  {header.l10}
-                </p>
-              </div>
-              <div>
-                <p className="uppercase tracking-wider text-zinc-500">Streak</p>
-                <p className="mt-0.5 text-sm font-bold text-sky-400">
-                  {header.streak}
-                </p>
-              </div>
-            </div>
+            )}
           </div>
 
           {/* 6 Headline KPI Cards */}
-          <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-            {headlineKpis.map((kpi) => (
-              <div
-                key={kpi.label}
-                className={`rounded-xl border px-4 py-3.5 text-center tabular-nums ${
-                  kpi.highlight
-                    ? "border-sky-400/50 bg-sky-500/15 shadow-[0_0_24px_rgba(56,189,248,0.16)]"
-                    : "border-white/10 bg-black/55"
-                }`}
-              >
-                <p className="text-[11px] font-semibold uppercase tracking-widest text-zinc-400">
-                  {kpi.label}
-                </p>
-                <p
-                  className={`mt-1 text-2xl font-extrabold ${
+          {noPlayoffStats ? (
+            <div className="mt-6 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-white/10 bg-black/55 px-5 py-4 text-sm text-zinc-300">
+              <span>
+                {header.teamName} did not record playoff stats in{" "}
+                {profile.seasonLabel}.
+              </span>
+              {onChangeGameType && (
+                <button
+                  type="button"
+                  onClick={() => onChangeGameType(2)}
+                  className="rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/25"
+                >
+                  Switch to Regular Season
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              {headlineKpis.map((kpi) => (
+                <div
+                  key={kpi.label}
+                  className={`rounded-xl border px-4 py-3.5 text-center tabular-nums ${
                     kpi.highlight
-                      ? "text-sky-400 drop-shadow-[0_0_10px_rgba(56,189,248,0.45)]"
-                      : "text-white"
+                      ? "border-sky-400/50 bg-sky-500/15 shadow-[0_0_24px_rgba(56,189,248,0.16)]"
+                      : "border-white/10 bg-black/55"
                   }`}
                 >
-                  {kpi.value}
-                </p>
-                {kpi.rank && (
-                  <p className="mt-0.5 text-[11px] font-medium text-sky-300/80">
-                    {kpi.rank} in NHL
+                  <p className="text-[11px] font-semibold uppercase tracking-widest text-zinc-400">
+                    {kpi.label}
                   </p>
-                )}
-              </div>
-            ))}
-          </div>
+                  <p
+                    className={`mt-1 text-2xl font-extrabold ${
+                      kpi.highlight
+                        ? "text-sky-400 drop-shadow-[0_0_10px_rgba(56,189,248,0.45)]"
+                        : "text-white"
+                    }`}
+                  >
+                    {kpi.value}
+                  </p>
+                  {kpi.rank && (
+                    <p className="mt-0.5 text-[11px] font-medium text-sky-300/80">
+                      {kpi.rank} {gameType === 3 ? "in Playoffs" : "in NHL"}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Sub-Navigation Tabs */}
@@ -322,285 +379,298 @@ export default function TeamDetailView({
       </section>
 
       {/* TAB 1: OVERVIEW, ADVANCED ANALYTICS, PERIOD SCORING & NHL EDGE */}
-      {activeTab === "overview" && (
-        <div className="space-y-6">
-          {/* 6 Categorized Stat Panels */}
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            {statGroups.map((group) => (
-              <section
-                key={group.title}
-                className="relative overflow-hidden rounded-2xl border border-sky-500/20 bg-[#0b0f17] shadow-[0_12px_36px_rgba(0,0,0,0.65)]"
-              >
-                <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-sky-400/50 to-transparent" />
-                <div className="border-b border-white/10 bg-gradient-to-r from-sky-500/[0.1] via-transparent to-transparent px-5 py-3.5">
-                  <h2 className="text-base font-bold tracking-tight text-white">
-                    {group.title}
-                  </h2>
-                </div>
-                <div className="grid grid-cols-2 gap-3 p-5 sm:grid-cols-3">
-                  {group.items.map((item) => (
-                    <div
-                      key={item.label}
-                      className="rounded-xl border border-white/5 bg-black/45 px-3.5 py-3 tabular-nums"
-                    >
-                      <div className="flex items-start justify-between gap-1">
-                        <p className="text-[11px] text-zinc-400">
-                          {item.label}
-                        </p>
-                        {item.rank && (
-                          <span className="shrink-0 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
-                            {item.rank}
-                          </span>
-                        )}
-                      </div>
-                      <p
-                        className={`mt-1 text-lg font-bold ${
-                          item.highlight
-                            ? "text-sky-400 drop-shadow-[0_0_8px_rgba(56,189,248,0.4)]"
-                            : "text-white"
-                        }`}
+      {/* TAB 1: OVERVIEW, ADVANCED ANALYTICS, PERIOD SCORING & NHL EDGE */}
+      {activeTab === "overview" &&
+        (noPlayoffStats ? (
+          <div className="rounded-2xl border border-white/10 bg-[#0b0f17] p-10 text-center text-sm text-zinc-400">
+            No playoff team analytics available for {header.teamName} in{" "}
+            {profile.seasonLabel}.
+          </div>
+        ) : (
+          <div className="space-y-6">
+            {/* 6 Categorized Stat Panels */}
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+              {statGroups.map((group) => (
+                <section
+                  key={group.title}
+                  className="relative overflow-hidden rounded-2xl border border-sky-500/20 bg-[#0b0f17] shadow-[0_12px_36px_rgba(0,0,0,0.65)]"
+                >
+                  <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-sky-400/50 to-transparent" />
+                  <div className="border-b border-white/10 bg-gradient-to-r from-sky-500/[0.1] via-transparent to-transparent px-5 py-3.5">
+                    <h2 className="text-base font-bold tracking-tight text-white">
+                      {group.title}
+                    </h2>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 p-5 sm:grid-cols-3">
+                    {group.items.map((item) => (
+                      <div
+                        key={item.label}
+                        className="rounded-xl border border-white/5 bg-black/45 px-3.5 py-3 tabular-nums"
                       >
-                        {item.value}
-                      </p>
+                        <div className="flex items-start justify-between gap-1">
+                          <p className="text-[11px] text-zinc-400">
+                            {item.label}
+                          </p>
+                          {item.rank && (
+                            <span className="shrink-0 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
+                              {item.rank}
+                            </span>
+                          )}
+                        </div>
+                        <p
+                          className={`mt-1 text-lg font-bold ${
+                            item.highlight
+                              ? "text-sky-400 drop-shadow-[0_0_8px_rgba(56,189,248,0.4)]"
+                              : "text-white"
+                          }`}
+                        >
+                          {item.value}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              ))}
+            </div>
+
+            {/* Period-by-Period Scoring Breakdown */}
+            {periodScoring.length > 0 && (
+              <section className="relative overflow-hidden rounded-2xl border border-sky-500/20 bg-[#0b0f17] p-5 shadow-[0_12px_36px_rgba(0,0,0,0.65)]">
+                <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-sky-400/50 to-transparent" />
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-base font-bold text-white">
+                    Period-by-Period Scoring
+                  </h2>
+                  <div className="flex items-center gap-4 text-xs text-zinc-400">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2.5 w-2.5 rounded-full bg-sky-400" />
+                      Goals For
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2.5 w-2.5 rounded-full bg-zinc-500" />
+                      Goals Against
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  {periodScoring.map((p) => (
+                    <div
+                      key={p.period}
+                      className="rounded-xl border border-white/10 bg-black/45 p-4 tabular-nums"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
+                          {p.period}
+                        </span>
+                        <span
+                          className={`text-xs font-bold ${
+                            p.diff > 0
+                              ? "text-sky-400"
+                              : p.diff < 0
+                                ? "text-zinc-400"
+                                : "text-zinc-300"
+                          }`}
+                        >
+                          {p.diff > 0 ? `+${p.diff}` : p.diff}
+                        </span>
+                      </div>
+
+                      <div className="mt-3 space-y-2 text-xs">
+                        <div>
+                          <div className="mb-1 flex justify-between">
+                            <span className="text-zinc-400">GF</span>
+                            <span className="font-bold text-white">{p.gf}</span>
+                          </div>
+                          <div className="h-2 overflow-hidden rounded-full bg-zinc-800">
+                            <div
+                              className="h-full rounded-full bg-sky-400"
+                              style={{
+                                width: `${Math.max(4, (p.gf / maxPeriodGoals) * 100)}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="mb-1 flex justify-between">
+                            <span className="text-zinc-400">GA</span>
+                            <span className="font-bold text-white">{p.ga}</span>
+                          </div>
+                          <div className="h-2 overflow-hidden rounded-full bg-zinc-800">
+                            <div
+                              className="h-full rounded-full bg-zinc-500"
+                              style={{
+                                width: `${Math.max(4, (p.ga / maxPeriodGoals) * 100)}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </div>
                     </div>
                   ))}
                 </div>
               </section>
-            ))}
-          </div>
+            )}
 
-          {/* Period-by-Period Scoring Breakdown */}
-          {periodScoring.length > 0 && (
-            <section className="relative overflow-hidden rounded-2xl border border-sky-500/20 bg-[#0b0f17] p-5 shadow-[0_12px_36px_rgba(0,0,0,0.65)]">
-              <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-sky-400/50 to-transparent" />
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-base font-bold text-white">
-                  Period-by-Period Scoring
-                </h2>
-                <div className="flex items-center gap-4 text-xs text-zinc-400">
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 rounded-full bg-sky-400" />
-                    Goals For
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 rounded-full bg-zinc-500" />
-                    Goals Against
-                  </span>
+            {/* NHL EDGE Team Tracking */}
+            {edge && (
+              <section className="relative overflow-hidden rounded-2xl border border-sky-500/25 bg-[#0b0f17] shadow-[0_14px_45px_rgba(0,0,0,0.7)]">
+                <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-sky-400/60 to-transparent" />
+                <div className="border-b border-white/10 bg-gradient-to-r from-sky-500/[0.12] via-transparent to-transparent px-5 py-4">
+                  <h2 className="text-base font-bold tracking-tight text-white">
+                    NHL EDGE Team Tracking
+                  </h2>
                 </div>
-              </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                {periodScoring.map((p) => (
-                  <div
-                    key={p.period}
-                    className="rounded-xl border border-white/10 bg-black/45 p-4 tabular-nums"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
-                        {p.period}
-                      </span>
-                      <span
-                        className={`text-xs font-bold ${
-                          p.diff > 0
-                            ? "text-sky-400"
-                            : p.diff < 0
-                              ? "text-zinc-400"
-                              : "text-zinc-300"
-                        }`}
-                      >
-                        {p.diff > 0 ? `+${p.diff}` : p.diff}
-                      </span>
-                    </div>
-
-                    <div className="mt-3 space-y-2 text-xs">
-                      <div>
-                        <div className="mb-1 flex justify-between">
-                          <span className="text-zinc-400">GF</span>
-                          <span className="font-bold text-white">{p.gf}</span>
-                        </div>
-                        <div className="h-2 overflow-hidden rounded-full bg-zinc-800">
-                          <div
-                            className="h-full rounded-full bg-sky-400"
-                            style={{
-                              width: `${Math.max(4, (p.gf / maxPeriodGoals) * 100)}%`,
-                            }}
-                          />
-                        </div>
-                      </div>
-
-                      <div>
-                        <div className="mb-1 flex justify-between">
-                          <span className="text-zinc-400">GA</span>
-                          <span className="font-bold text-white">{p.ga}</span>
-                        </div>
-                        <div className="h-2 overflow-hidden rounded-full bg-zinc-800">
-                          <div
-                            className="h-full rounded-full bg-zinc-500"
-                            style={{
-                              width: `${Math.max(4, (p.ga / maxPeriodGoals) * 100)}%`,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {/* NHL EDGE Team Tracking */}
-          {edge && (
-            <section className="relative overflow-hidden rounded-2xl border border-sky-500/25 bg-[#0b0f17] shadow-[0_14px_45px_rgba(0,0,0,0.7)]">
-              <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-sky-400/60 to-transparent" />
-              <div className="border-b border-white/10 bg-gradient-to-r from-sky-500/[0.12] via-transparent to-transparent px-5 py-4">
-                <h2 className="text-base font-bold tracking-tight text-white">
-                  NHL EDGE Team Tracking
-                </h2>
-              </div>
-
-              <div className="space-y-6 p-5">
-                {edge.metrics.length > 0 && (
-                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-                    {edge.metrics.map((m) => (
-                      <div
-                        key={m.label}
-                        className="rounded-xl border border-white/10 bg-black/45 p-4 tabular-nums"
-                      >
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="text-xs text-zinc-400">
-                            {m.label}
-                          </span>
-                          {m.rank !== null ? (
-                            <span className="rounded-full border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-300">
-                              #{m.rank} NHL
+                <div className="space-y-6 p-5">
+                  {edge.metrics.length > 0 && (
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+                      {edge.metrics.map((m) => (
+                        <div
+                          key={m.label}
+                          className="rounded-xl border border-white/10 bg-black/45 p-4 tabular-nums"
+                        >
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="text-xs text-zinc-400">
+                              {m.label}
                             </span>
-                          ) : m.percentile !== null ? (
-                            <span className="rounded-full border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-300">
-                              {m.percentile}th %ile
-                            </span>
-                          ) : null}
-                        </div>
-                        <p className="mt-1.5 text-xl font-bold text-sky-400">
-                          {m.value}
-                        </p>
-                        {m.percentile !== null && (
-                          <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-zinc-800">
-                            <div
-                              className="h-full rounded-full bg-gradient-to-r from-sky-500 to-sky-300 shadow-[0_0_10px_#38bdf8]"
-                              style={{ width: `${Math.max(4, m.percentile)}%` }}
-                            />
+                            {m.rank !== null ? (
+                              <span className="rounded-full border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-300">
+                                #{m.rank} NHL
+                              </span>
+                            ) : m.percentile !== null ? (
+                              <span className="rounded-full border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-300">
+                                {m.percentile}th %ile
+                              </span>
+                            ) : null}
                           </div>
-                        )}
-                        {m.leagueAvg && (
-                          <p className="mt-2 text-[11px] text-zinc-500">
-                            League Avg: {m.leagueAvg}
+                          <p className="mt-1.5 text-xl font-bold text-sky-400">
+                            {m.value}
                           </p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
+                          {m.percentile !== null && (
+                            <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-zinc-800">
+                              <div
+                                className="h-full rounded-full bg-gradient-to-r from-sky-500 to-sky-300 shadow-[0_0_10px_#38bdf8]"
+                                style={{
+                                  width: `${Math.max(4, m.percentile)}%`,
+                                }}
+                              />
+                            </div>
+                          )}
+                          {m.leagueAvg && (
+                            <p className="mt-2 text-[11px] text-zinc-500">
+                              League Avg: {m.leagueAvg}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
-                {edge.zones && (
-                  <div className="rounded-xl border border-white/10 bg-black/45 p-4">
-                    <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="font-semibold uppercase tracking-wider text-zinc-300">
-                        Team Zone Time Distribution
-                      </span>
-                      <div className="flex items-center gap-3">
-                        {edge.zones.offensiveRank !== null && (
-                          <span className="text-sky-300">
-                            OZ Rank: #{edge.zones.offensiveRank} NHL
-                          </span>
-                        )}
-                        {edge.zones.offensiveLeagueAvg !== null && (
-                          <span className="text-zinc-500">
-                            League Avg OZ: {edge.zones.offensiveLeagueAvg}%
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="flex h-3 overflow-hidden rounded-full bg-zinc-900">
-                      <div
-                        className="bg-sky-400"
-                        style={{ width: `${edge.zones.offensive}%` }}
-                      />
-                      <div
-                        className="bg-zinc-600"
-                        style={{ width: `${edge.zones.neutral}%` }}
-                      />
-                      <div
-                        className="bg-zinc-800"
-                        style={{ width: `${edge.zones.defensive}%` }}
-                      />
-                    </div>
-                    <div className="mt-2.5 flex flex-wrap justify-between gap-2 text-xs tabular-nums">
-                      <span className="text-sky-300">
-                        Offensive: {edge.zones.offensive}%
-                      </span>
-                      <span className="text-zinc-300">
-                        Neutral: {edge.zones.neutral}%
-                      </span>
-                      <span className="text-zinc-400">
-                        Defensive: {edge.zones.defensive}%
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                {edge.shotLocations.length > 0 && (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    {edge.shotLocations.map((loc) => (
-                      <div
-                        key={loc.zone}
-                        className="rounded-xl border border-white/10 bg-black/45 p-4 tabular-nums"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
-                            {loc.zone}
-                          </span>
-                          {loc.shotsRank !== null && (
-                            <span className="text-[11px] font-semibold text-sky-400">
-                              #{loc.shotsRank} NHL
+                  {edge.zones && (
+                    <div className="rounded-xl border border-white/10 bg-black/45 p-4">
+                      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold uppercase tracking-wider text-zinc-300">
+                          Team Zone Time Distribution
+                        </span>
+                        <div className="flex items-center gap-3">
+                          {edge.zones.offensiveRank !== null && (
+                            <span className="text-sky-300">
+                              OZ Rank: #{edge.zones.offensiveRank} NHL
+                            </span>
+                          )}
+                          {edge.zones.offensiveLeagueAvg !== null && (
+                            <span className="text-zinc-500">
+                              League Avg OZ: {edge.zones.offensiveLeagueAvg}%
                             </span>
                           )}
                         </div>
-                        <div className="mt-3 grid grid-cols-3 gap-2 text-center">
-                          <div>
-                            <p className="text-[10px] text-zinc-500">SOG</p>
-                            <p className="font-bold text-white">{loc.shots}</p>
-                          </div>
-                          <div>
-                            <p className="text-[10px] text-zinc-500">G</p>
-                            <p className="font-bold text-white">{loc.goals}</p>
-                          </div>
-                          <div>
-                            <p className="text-[10px] text-zinc-500">S%</p>
-                            <p className="font-bold text-sky-400">
-                              {loc.shootingPct}
-                            </p>
-                          </div>
-                        </div>
-                        {loc.leagueAvgPct && (
-                          <p className="mt-2 text-center text-[10px] text-zinc-500">
-                            League Avg S%: {loc.leagueAvgPct}
-                          </p>
-                        )}
                       </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </section>
-          )}
+                      <div className="flex h-3 overflow-hidden rounded-full bg-zinc-900">
+                        <div
+                          className="bg-sky-400"
+                          style={{ width: `${edge.zones.offensive}%` }}
+                        />
+                        <div
+                          className="bg-zinc-600"
+                          style={{ width: `${edge.zones.neutral}%` }}
+                        />
+                        <div
+                          className="bg-zinc-800"
+                          style={{ width: `${edge.zones.defensive}%` }}
+                        />
+                      </div>
+                      <div className="mt-2.5 flex flex-wrap justify-between gap-2 text-xs tabular-nums">
+                        <span className="text-sky-300">
+                          Offensive: {edge.zones.offensive}%
+                        </span>
+                        <span className="text-zinc-300">
+                          Neutral: {edge.zones.neutral}%
+                        </span>
+                        <span className="text-zinc-400">
+                          Defensive: {edge.zones.defensive}%
+                        </span>
+                      </div>
+                    </div>
+                  )}
 
-          <TeamMoneyPuckSection
-            data={profile.moneyPuck}
-            teamName={header.teamCommonName}
-          />
-        </div>
-      )}
+                  {edge.shotLocations.length > 0 && (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      {edge.shotLocations.map((loc) => (
+                        <div
+                          key={loc.zone}
+                          className="rounded-xl border border-white/10 bg-black/45 p-4 tabular-nums"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
+                              {loc.zone}
+                            </span>
+                            {loc.shotsRank !== null && (
+                              <span className="text-[11px] font-semibold text-sky-400">
+                                #{loc.shotsRank} NHL
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+                            <div>
+                              <p className="text-[10px] text-zinc-500">SOG</p>
+                              <p className="font-bold text-white">
+                                {loc.shots}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-[10px] text-zinc-500">G</p>
+                              <p className="font-bold text-white">
+                                {loc.goals}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-[10px] text-zinc-500">S%</p>
+                              <p className="font-bold text-sky-400">
+                                {loc.shootingPct}
+                              </p>
+                            </div>
+                          </div>
+                          {loc.leagueAvgPct && (
+                            <p className="mt-2 text-center text-[10px] text-zinc-500">
+                              League Avg S%: {loc.leagueAvgPct}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
+
+            <TeamMoneyPuckSection
+              data={profile.moneyPuck}
+              teamName={header.teamCommonName}
+            />
+          </div>
+        ))}
 
       {/* TAB 2: TEAM SKATERS, GOALIES & ROSTER BIOS */}
       {activeTab === "roster" && (
@@ -619,7 +689,7 @@ export default function TeamDetailView({
                     : "border border-white/10 bg-black/40 text-zinc-400 hover:text-white"
                 }`}
               >
-                Season Stats
+                {gameType === 3 ? "Playoff Stats" : "Season Stats"}
               </button>
               <button
                 type="button"

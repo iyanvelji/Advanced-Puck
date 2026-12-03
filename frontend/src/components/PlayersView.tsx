@@ -5,6 +5,7 @@ import type {
   PlayerSearchItem,
   PlayersLeadersResponse,
 } from "../types/players";
+import type { GameType } from "../types/standings";
 import PlayerAvatar from "./PlayerAvatar";
 import PlayerLeaderboardCard from "./PlayerLeaderboardCard";
 import PlayerFullListView from "./PlayerFullListView";
@@ -12,6 +13,12 @@ import PlayerDetailView from "./PlayerDetailView";
 import DonateBanner from "./DonateBanner";
 
 interface PlayersViewProps {
+  season: string;
+  availableSeasons: string[];
+  onChangeSeason: (season: string) => void;
+  gameType: GameType;
+  hasPlayoffs: boolean;
+  onChangeGameType: (gameType: GameType) => void;
   onBackToTeams?: () => void;
   onOpenDonate?: () => void;
 }
@@ -24,7 +31,19 @@ const CATEGORY_TITLES: Record<PlayerCategoryKey, string> = {
   rookies: "Top Rookies by Points",
 };
 
+function formatSeasonOption(seasonId: string): string {
+  return seasonId.length === 8
+    ? `${seasonId.slice(0, 4)}–${seasonId.slice(6)}`
+    : seasonId;
+}
+
 export default function PlayersView({
+  season,
+  availableSeasons,
+  onChangeSeason,
+  gameType,
+  hasPlayoffs,
+  onChangeGameType,
   onBackToTeams,
   onOpenDonate,
 }: PlayersViewProps) {
@@ -47,7 +66,7 @@ export default function PlayersView({
     setLoading(true);
     setError("");
 
-    fetchPlayerLeaders()
+    fetchPlayerLeaders(season, gameType)
       .then((res) => {
         if (!ignore) setData(res);
       })
@@ -67,7 +86,7 @@ export default function PlayersView({
     return () => {
       ignore = true;
     };
-  }, []);
+  }, [season, gameType]);
 
   // Debounced player search
   useEffect(() => {
@@ -81,7 +100,7 @@ export default function PlayersView({
     let ignore = false;
     setSearching(true);
     const timer = window.setTimeout(() => {
-      searchPlayers(trimmed)
+      searchPlayers(trimmed, season, gameType)
         .then((res) => {
           if (!ignore) setSearchResults(res.results);
         })
@@ -97,7 +116,7 @@ export default function PlayersView({
       ignore = true;
       window.clearTimeout(timer);
     };
-  }, [searchQuery]);
+  }, [searchQuery, season, gameType]);
 
   // Close search dropdown when clicking outside
   useEffect(() => {
@@ -113,6 +132,9 @@ export default function PlayersView({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
+  const activeSeason = season || data?.seasonId || "";
+  const effectiveHasPlayoffs = hasPlayoffs || Boolean(data?.hasPlayoffs);
+
   const handleOpenPlayer = (playerId: number) => {
     setDropdownOpen(false);
     setSelectedPlayerId(playerId);
@@ -123,6 +145,10 @@ export default function PlayersView({
     return (
       <PlayerDetailView
         playerId={selectedPlayerId}
+        season={activeSeason}
+        gameType={gameType}
+        hasPlayoffs={effectiveHasPlayoffs}
+        onChangeGameType={onChangeGameType}
         backLabel={
           activeCategory
             ? `Back to ${CATEGORY_TITLES[activeCategory]}`
@@ -138,6 +164,10 @@ export default function PlayersView({
       <PlayerFullListView
         category={activeCategory}
         title={CATEGORY_TITLES[activeCategory]}
+        season={activeSeason}
+        gameType={gameType}
+        hasPlayoffs={effectiveHasPlayoffs}
+        onChangeGameType={onChangeGameType}
         onBack={() => setActiveCategory(null)}
         onSelectPlayer={handleOpenPlayer}
       />
@@ -151,14 +181,22 @@ export default function PlayersView({
     <div className="space-y-8">
       {onOpenDonate && <DonateBanner onOpenDonate={onOpenDonate} />}
 
-      {/* Header Banner: "Player Stats" + Live Search Bar */}
+      {/* Header Banner: "Player Stats" + Season/Playoffs Controls + Live Search Bar */}
       <div className="relative z-20 rounded-2xl border border-sky-500/20 bg-[#0b0f17] px-5 py-5 sm:px-6">
         <div className="pointer-events-none absolute inset-x-0 top-0 h-px rounded-t-2xl bg-gradient-to-r from-transparent via-sky-400/60 to-transparent" />
 
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <h1 className="text-2xl font-bold tracking-tight text-white">
-            Player Stats
-          </h1>
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-white">
+              Player Stats
+            </h1>
+            {(data?.seasonLabel || activeSeason) && (
+              <p className="mt-1 text-xs uppercase tracking-wider text-zinc-400">
+                {data?.seasonLabel || formatSeasonOption(activeSeason)} ·{" "}
+                {gameType === 3 ? "Stanley Cup Playoffs" : "Regular Season"}
+              </p>
+            )}
+          </div>
 
           {/* Player Search Bar */}
           <div ref={searchBoxRef} className="relative w-full sm:w-80">
@@ -258,30 +296,83 @@ export default function PlayersView({
             )}
           </div>
         </div>
+
+        {(availableSeasons.length > 1 || effectiveHasPlayoffs) && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-4">
+            {availableSeasons.length > 1 ? (
+              <div className="flex items-center gap-2.5">
+                <span className="text-xs uppercase tracking-wider text-zinc-400">
+                  Season
+                </span>
+                <select
+                  aria-label="Select NHL season"
+                  value={activeSeason}
+                  onChange={(e) => onChangeSeason(e.target.value)}
+                  className="rounded-lg border border-sky-500/30 bg-[#05070a] px-3 py-1.5 text-xs font-bold text-white outline-none focus:border-sky-400"
+                >
+                  {availableSeasons.map((sid) => (
+                    <option key={sid} value={sid}>
+                      {formatSeasonOption(sid)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div />
+            )}
+
+            {effectiveHasPlayoffs && (
+              <div className="inline-flex rounded-xl border border-white/10 bg-[#05070a] p-1 text-xs font-semibold">
+                {([2, 3] as GameType[]).map((gt) => (
+                  <button
+                    key={gt}
+                    type="button"
+                    onClick={() => onChangeGameType(gt)}
+                    className={`rounded-lg px-3.5 py-1.5 transition ${
+                      gameType === gt
+                        ? "border border-sky-400/50 bg-sky-500/15 text-sky-300"
+                        : "border border-transparent text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    {gt === 2 ? "Regular Season" : "Playoffs"}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Loading / Error / Empty States */}
       {loading && (
         <div className="rounded-2xl border border-white/10 bg-[#0b0f17] p-12 text-center text-sm text-zinc-400">
-          Loading NHL player stats...
+          Loading NHL {gameType === 3 ? "playoff" : "player"} stats...
         </div>
       )}
 
       {!loading && error && (
         <div className="rounded-2xl border border-red-500/30 bg-red-950/20 p-6 text-sm text-red-200">
-          {error} — make sure Django is running on port 8000.
+          {error} — the server may be waking up. Please refresh in a few
+          seconds.
         </div>
       )}
 
       {!loading && !error && !hasPlayers && (
         <div className="rounded-2xl border border-sky-500/20 bg-[#0b0f17] p-8 text-center text-sm text-zinc-300">
-          No player stats found in your database yet. Run{" "}
-          <code className="rounded bg-black px-2 py-1 text-sky-400">
-            python manage.py ingest_players
-          </code>{" "}
-          in <code className="text-white">backend/</code> and refresh.
-          {onBackToTeams && (
-            <div className="mt-4">
+          {gameType === 3
+            ? "No playoff player stats have been recorded for this season yet."
+            : "No player stats found for this season yet."}
+          <div className="mt-4 flex flex-wrap justify-center gap-3">
+            {gameType === 3 && (
+              <button
+                type="button"
+                onClick={() => onChangeGameType(2)}
+                className="rounded-lg border border-sky-400/40 bg-sky-500/15 px-4 py-2 text-xs font-semibold text-sky-300 transition hover:bg-sky-500/25"
+              >
+                Switch to Regular Season
+              </button>
+            )}
+            {onBackToTeams && (
               <button
                 type="button"
                 onClick={onBackToTeams}
@@ -289,8 +380,8 @@ export default function PlayersView({
               >
                 ← Back to Teams Standings
               </button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
 

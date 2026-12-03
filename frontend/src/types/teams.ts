@@ -1,3 +1,5 @@
+import type { GameType } from "./standings";
+
 export interface TeamStatItem {
   label: string;
   value: string;
@@ -121,6 +123,8 @@ export interface TeamProfileResponse {
   teamId: number | null;
   seasonId: string;
   seasonLabel: string;
+  gameType: GameType;
+  hasStats: boolean;
   header: {
     teamName: string;
     teamCommonName: string;

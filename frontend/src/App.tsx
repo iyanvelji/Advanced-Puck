@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { fetchStandings } from "./api/standings";
 import type {
   Conference,
+  GameType,
   NavSection,
   StandingsResponse,
   TeamStanding,
@@ -16,10 +17,18 @@ import DonatePage from "./components/DonatePage";
 
 const CONFERENCES: Conference[] = ["Eastern", "Western"];
 
+function formatSeasonOption(seasonId: string): string {
+  return seasonId.length === 8
+    ? `${seasonId.slice(0, 4)}–${seasonId.slice(6)}`
+    : seasonId;
+}
+
 export default function App() {
   const [activeSection, setActiveSection] = useState<NavSection>("teams");
   const [activeConference, setActiveConference] =
     useState<Conference>("Eastern");
+  const [selectedSeason, setSelectedSeason] = useState<string>("");
+  const [gameType, setGameType] = useState<GameType>(2);
   const [selectedTeamAbbrev, setSelectedTeamAbbrev] = useState<string | null>(
     null,
   );
@@ -36,10 +45,13 @@ export default function App() {
     setLoading(true);
     setError("");
 
-    fetchStandings()
+    fetchStandings(selectedSeason)
       .then((res) => {
         if (!ignore) {
           setData(res);
+          if (!res.hasPlayoffs) {
+            setGameType(2);
+          }
         }
       })
       .catch((err: unknown) => {
@@ -56,7 +68,7 @@ export default function App() {
     return () => {
       ignore = true;
     };
-  }, []);
+  }, [selectedSeason]);
 
   const handleSelectSection = (section: NavSection) => {
     setShowDonate(false);
@@ -82,6 +94,10 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
+  const activeSeason = selectedSeason || data?.seasonId || "";
+  const availableSeasons = data?.availableSeasons ?? [];
+  const hasPlayoffs = Boolean(data?.hasPlayoffs);
+
   const conferenceDivisions: Record<string, TeamStanding[]> =
     data?.conferences?.[activeConference] ?? {};
   const divisionEntries = Object.entries(conferenceDivisions);
@@ -99,34 +115,99 @@ export default function App() {
           <DonatePage onBack={() => setShowDonate(false)} />
         ) : activeSection === "players" ? (
           <PlayersView
+            season={activeSeason}
+            availableSeasons={availableSeasons}
+            onChangeSeason={setSelectedSeason}
+            gameType={gameType}
+            hasPlayoffs={hasPlayoffs}
+            onChangeGameType={setGameType}
             onBackToTeams={() => handleSelectSection("teams")}
             onOpenDonate={handleOpenDonate}
           />
         ) : selectedPlayerFromTeam !== null && selectedTeamAbbrev ? (
           <PlayerDetailView
             playerId={selectedPlayerFromTeam}
+            season={activeSeason}
+            gameType={gameType}
+            hasPlayoffs={hasPlayoffs}
+            onChangeGameType={setGameType}
             backLabel={`Back to ${selectedTeamAbbrev} Team Page`}
             onBack={() => setSelectedPlayerFromTeam(null)}
           />
         ) : selectedTeamAbbrev ? (
           <TeamDetailView
             teamAbbrev={selectedTeamAbbrev}
+            season={activeSeason}
+            gameType={gameType}
+            hasPlayoffs={hasPlayoffs}
+            onChangeGameType={setGameType}
             onBack={() => setSelectedTeamAbbrev(null)}
             onSelectPlayer={handleOpenPlayerFromTeam}
           />
         ) : (
           <>
             <DonateBanner onOpenDonate={handleOpenDonate} className="mb-8" />
-            {/* Current Season + Conference Tabs */}
+            {/* Current Season + Playoff Switcher + Conference Tabs */}
             <div className="mb-8 overflow-hidden rounded-2xl border border-sky-500/20 bg-[#0b0f17]">
-              <div className="border-b border-white/10 px-5 py-4">
-                <p className="text-xs uppercase tracking-wider text-zinc-400">
-                  Season
-                </p>
-                <p className="mt-1 text-lg font-bold tracking-tight text-white">
-                  {data?.seasonLabel || "—"}
-                </p>
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 px-5 py-4">
+                <div>
+                  <p className="text-xs uppercase tracking-wider text-zinc-400">
+                    Season
+                  </p>
+                  {availableSeasons.length > 1 ? (
+                    <select
+                      aria-label="Select NHL season"
+                      value={activeSeason}
+                      onChange={(e) => setSelectedSeason(e.target.value)}
+                      className="mt-1 rounded-lg border border-sky-500/30 bg-[#05070a] px-3 py-1.5 text-sm font-bold text-white outline-none focus:border-sky-400"
+                    >
+                      {availableSeasons.map((sid) => (
+                        <option key={sid} value={sid}>
+                          {formatSeasonOption(sid)}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <p className="mt-1 text-lg font-bold tracking-tight text-white">
+                      {data?.seasonLabel || "—"}
+                    </p>
+                  )}
+                </div>
+
+                {hasPlayoffs && (
+                  <div className="inline-flex rounded-xl border border-white/10 bg-[#05070a] p-1 text-xs font-semibold">
+                    {([2, 3] as GameType[]).map((gt) => (
+                      <button
+                        key={gt}
+                        type="button"
+                        onClick={() => setGameType(gt)}
+                        className={`rounded-lg px-3.5 py-1.5 transition ${
+                          gameType === gt
+                            ? "border border-sky-400/50 bg-sky-500/15 text-sky-300"
+                            : "border border-transparent text-zinc-400 hover:text-white"
+                        }`}
+                      >
+                        {gt === 2 ? "Regular Season" : "Playoffs"}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
+
+              {hasPlayoffs && gameType === 3 && (
+                <div className="border-b border-white/10 bg-sky-500/[0.06] px-5 py-2.5 text-xs text-sky-200/90">
+                  Playoff mode is active — click any team below to open their
+                  playoff analytics, or switch to{" "}
+                  <button
+                    type="button"
+                    onClick={() => handleSelectSection("players")}
+                    className="font-semibold text-sky-300 underline hover:text-sky-200"
+                  >
+                    Players
+                  </button>{" "}
+                  for playoff leaders.
+                </div>
+              )}
 
               {/* Eastern / Western Conference Switcher */}
               <div className="grid grid-cols-2">
@@ -162,17 +243,14 @@ export default function App() {
 
             {!loading && error && (
               <div className="rounded-2xl border border-red-500/30 bg-red-950/20 p-6 text-sm text-red-200">
-                {error} — make sure Django is running on port 8000.
+                {error} — the server may be waking up. Please refresh in a few
+                seconds.
               </div>
             )}
 
             {!loading && !error && !hasTeams && (
               <div className="rounded-2xl border border-sky-500/20 bg-[#0b0f17] p-8 text-center text-sm text-zinc-300">
-                No standings found in your database yet. Run{" "}
-                <code className="rounded bg-black px-2 py-1 text-sky-400">
-                  python manage.py ingest_standings
-                </code>{" "}
-                in <code className="text-white">backend/</code> and refresh.
+                No standings found for this season yet.
               </div>
             )}
 

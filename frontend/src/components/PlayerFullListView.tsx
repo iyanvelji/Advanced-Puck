@@ -7,12 +7,17 @@ import type {
   SkaterStatRow,
 } from "../types/players";
 import PlayerAvatar from "./PlayerAvatar";
+import type { GameType } from "../types/standings";
 
 interface PlayerFullListViewProps {
   category: PlayerCategoryKey;
   title: string;
   onBack: () => void;
   onSelectPlayer: (playerId: number) => void;
+  season?: string;
+  gameType?: GameType;
+  hasPlayoffs?: boolean;
+  onChangeGameType?: (gameType: GameType) => void;
 }
 
 type SkaterSortKey =
@@ -43,6 +48,10 @@ export default function PlayerFullListView({
   title,
   onBack,
   onSelectPlayer,
+  season = "",
+  gameType = 2,
+  hasPlayoffs = false,
+  onChangeGameType,
 }: PlayerFullListViewProps) {
   const [data, setData] = useState<PlayerCategoryResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -65,7 +74,7 @@ export default function PlayerFullListView({
     setLoading(true);
     setError("");
 
-    fetchPlayerCategory(category, qualifiedOnly)
+    fetchPlayerCategory(category, qualifiedOnly, season, gameType)
       .then((res) => {
         if (!ignore) setData(res);
       })
@@ -83,7 +92,7 @@ export default function PlayerFullListView({
     return () => {
       ignore = true;
     };
-  }, [category, qualifiedOnly]);
+  }, [category, qualifiedOnly, season, gameType]);
 
   const query = search.trim().toLowerCase();
 
@@ -133,6 +142,9 @@ export default function PlayerFullListView({
 
   const isGoalies = category === "goalies";
   const primarySkaterKey = category === "goals" ? "goals" : "points";
+  const canTogglePlayoffs = Boolean(
+    onChangeGameType && (hasPlayoffs || data?.hasPlayoffs),
+  );
 
   return (
     <div className="space-y-6">
@@ -151,7 +163,9 @@ export default function PlayerFullListView({
             </button>
             <div>
               <p className="text-xs uppercase tracking-widest text-sky-400">
-                {data?.seasonLabel || "Current Season"} · Full Leaderboard
+                {data?.seasonLabel || "Current Season"} ·{" "}
+                {gameType === 3 ? "Playoffs" : "Regular Season"} · Full
+                Leaderboard
               </p>
               <h1 className="mt-0.5 text-xl font-bold text-white sm:text-2xl">
                 {title}
@@ -160,6 +174,25 @@ export default function PlayerFullListView({
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
+            {canTogglePlayoffs && onChangeGameType && (
+              <div className="inline-flex rounded-xl border border-white/10 bg-[#05070a] p-1 text-xs font-semibold">
+                {([2, 3] as GameType[]).map((gt) => (
+                  <button
+                    key={gt}
+                    type="button"
+                    onClick={() => onChangeGameType(gt)}
+                    className={`rounded-lg px-3 py-1.5 transition ${
+                      gameType === gt
+                        ? "border border-sky-400/50 bg-sky-500/15 text-sky-300"
+                        : "border border-transparent text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    {gt === 2 ? "Regular Season" : "Playoffs"}
+                  </button>
+                ))}
+              </div>
+            )}
+
             {isGoalies && (
               <button
                 type="button"

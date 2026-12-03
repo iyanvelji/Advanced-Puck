@@ -149,9 +149,11 @@ def _get_team_directory() -> dict[str, dict[str, Any]]:
     return directory
 
 
-def _fetch_league_team_report(report: str, season_id: str) -> list[dict[str, Any]]:
-    """Fetch all 32 teams for a given stats report (cached across team pages)."""
-    cache_key = f"nhl_team_report_v1_{season_id}_{report}"
+def _fetch_league_team_report(
+    report: str, season_id: str, game_type: int = 2
+) -> list[dict[str, Any]]:
+    """Fetch all teams for a given stats report and game type (cached across team pages)."""
+    cache_key = f"nhl_team_report_v2_{season_id}_{game_type}_{report}"
     cached = cache.get(cache_key)
     if cached is not None:
         return cached
@@ -161,7 +163,7 @@ def _fetch_league_team_report(report: str, season_id: str) -> list[dict[str, Any
         params={
             "isAggregate": "false",
             "isGame": "false",
-            "cayenneExp": f"seasonId={season_id} and gameTypeId=2",
+            "cayenneExp": f"seasonId={season_id} and gameTypeId={game_type}",
             "limit": 100,
         },
     )
@@ -403,11 +405,14 @@ def _parse_person_bio(p: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def fetch_team_profile(team_abbrev: str, season: str | None = None) -> dict[str, Any]:
+def fetch_team_profile(
+    team_abbrev: str, season: str | None = None, game_type: int = 2
+) -> dict[str, Any]:
     abbrev = team_abbrev.strip().upper()
     if season is not None and not (season.isdigit() and len(season) == 8):
         raise ValueError("Invalid season format.")
-    cache_key = f"nhl_team_profile_v4_{abbrev}_{season or 'current'}"
+    game_type = 3 if game_type == 3 else 2
+    cache_key = f"nhl_team_profile_v5_{abbrev}_{season or 'current'}_{game_type}"
     cached = cache.get(cache_key)
     if cached:
         return cached
@@ -460,24 +465,28 @@ def fetch_team_profile(team_abbrev: str, season: str | None = None) -> dict[str,
 
     with ThreadPoolExecutor(max_workers=12) as pool:
         report_futures = {
-            name: pool.submit(_fetch_league_team_report, name, active_season)
+            name: pool.submit(_fetch_league_team_report, name, active_season, game_type)
             for name in report_names
         }
         club_stats_future = pool.submit(
-            _safe_get_json, f"{NHL_WEB_API_BASE}/v1/club-stats/{abbrev}/now"
+            _safe_get_json,
+            f"{NHL_WEB_API_BASE}/v1/club-stats/{abbrev}/{active_season}/{game_type}",
         )
         roster_future = pool.submit(
-            _safe_get_json, f"{NHL_WEB_API_BASE}/v1/roster/{abbrev}/current"
+            _safe_get_json,
+            f"{NHL_WEB_API_BASE}/v1/roster/{abbrev}/{active_season}",
         )
         schedule_future = pool.submit(
-            _safe_get_json, f"{NHL_WEB_API_BASE}/v1/club-schedule-season/{abbrev}/now"
+            _safe_get_json,
+            f"{NHL_WEB_API_BASE}/v1/club-schedule-season/{abbrev}/{active_season}",
         )
         prospects_future = pool.submit(
             _safe_get_json, f"{NHL_WEB_API_BASE}/v1/prospects/{abbrev}"
         )
         edge_detail_future = (
             pool.submit(
-                _safe_get_json, f"{NHL_WEB_API_BASE}/v1/edge/team-detail/{team_id}/now"
+                _safe_get_json,
+                f"{NHL_WEB_API_BASE}/v1/edge/team-detail/{team_id}/{active_season}/{game_type}",
             )
             if team_id is not None
             else None
@@ -485,12 +494,12 @@ def fetch_team_profile(team_abbrev: str, season: str | None = None) -> dict[str,
         edge_comp_future = (
             pool.submit(
                 _safe_get_json,
-                f"{NHL_WEB_API_BASE}/v1/edge/team-comparison/{team_id}/now",
+                f"{NHL_WEB_API_BASE}/v1/edge/team-comparison/{team_id}/{active_season}/{game_type}",
             )
             if team_id is not None
             else None
         )
-        mp_future = pool.submit(get_team_moneypuck, abbrev, active_season)
+        mp_future = pool.submit(get_team_moneypuck, abbrev, active_season, game_type)
 
         league_reports = {name: fut.result() for name, fut in report_futures.items()}
         club_stats = club_stats_future.result()
@@ -500,6 +509,9 @@ def fetch_team_profile(team_abbrev: str, season: str | None = None) -> dict[str,
         edge_detail = edge_detail_future.result() if edge_detail_future else {}
         edge_comp = edge_comp_future.result() if edge_comp_future else {}
         money_puck = mp_future.result()
+
+    if not roster_raw:
+        roster_raw = _safe_get_json(f"{NHL_WEB_API_BASE}/v1/roster/{abbrev}/current")
 
     mp_sits = (money_puck.get("situations") or {}) if money_puck else {}
     mp_s5_bf = mp_sits.get("5on5", {}).get("backfill", {})
@@ -535,17 +547,22 @@ def fetch_team_profile(team_abbrev: str, season: str | None = None) -> dict[str,
     sit = _find_team_row(sit_all, team_id, team_name)
     pen = _find_team_row(pen_all, team_id, team_name)
 
-    gp = standing.games_played if standing else int(summary.get("gamesPlayed") or 0)
-    wins = standing.wins if standing else int(summary.get("wins") or 0)
-    losses = standing.losses if standing else int(summary.get("losses") or 0)
-    otl = standing.ot_losses if standing else int(summary.get("otLosses") or 0)
-    pts = standing.points if standing else int(summary.get("points") or 0)
+    use_standing = standing is not None and game_type == 2
+    gp = standing.games_played if use_standing else int(summary.get("gamesPlayed") or 0)
+    wins = standing.wins if use_standing else int(summary.get("wins") or 0)
+    losses = standing.losses if use_standing else int(summary.get("losses") or 0)
+    otl = standing.ot_losses if use_standing else int(summary.get("otLosses") or 0)
+    pts = standing.points if use_standing else int(summary.get("points") or 0)
     point_pct = (
-        standing.point_pctg if standing else float(summary.get("pointPct") or 0.0)
+        standing.point_pctg if use_standing else float(summary.get("pointPct") or 0.0)
     )
-    gf = standing.goals_for if standing else int(summary.get("goalsFor") or 0)
-    ga = standing.goals_against if standing else int(summary.get("goalsAgainst") or 0)
-    diff = standing.goal_differential if standing else (gf - ga)
+    gf = standing.goals_for if use_standing else int(summary.get("goalsFor") or 0)
+    ga = (
+        standing.goals_against
+        if use_standing
+        else int(summary.get("goalsAgainst") or 0)
+    )
+    diff = standing.goal_differential if use_standing else (gf - ga)
 
     gf_pg = summary.get("goalsForPerGame", round(gf / gp, 2) if gp else 0.0)
     ga_pg = summary.get("goalsAgainstPerGame", round(ga / gp, 2) if gp else 0.0)
@@ -594,28 +611,62 @@ def fetch_team_profile(team_abbrev: str, season: str | None = None) -> dict[str,
     league_pts_rank = _league_rank(summary_all, team_id, "points", True)
 
     # Headline 6 KPIs
-    headline_kpis = [
-        _box("Record", f"{wins}-{losses}-{otl}", _rk(summary_all, "wins")),
-        _box("Points", str(pts), _ordinal(league_pts_rank), highlight=True),
-        _box("Point %", _fmt_pct(point_pct), _rk(summary_all, "pointPct")),
-        _box("GF / GP", _fmt_num(gf_pg, 2), _rk(summary_all, "goalsForPerGame")),
-        _box(
-            "GA / GP",
-            _fmt_num(ga_pg, 2),
-            _rk(summary_all, "goalsAgainstPerGame", False),
-        ),
-        _box(
-            "Goal Diff",
-            _fmt_num(diff, 0, signed=True),
-            _ordinal(
-                _league_rank_fn(
-                    summary_all,
-                    team_id,
-                    lambda r: (r.get("goalsFor") or 0) - (r.get("goalsAgainst") or 0),
-                )
+    if game_type == 3:
+        win_pct = (wins / gp) if gp else 0.0
+        headline_kpis = [
+            _box(
+                "Playoff Record",
+                f"{wins}-{losses}",
+                _rk(summary_all, "wins"),
+                highlight=True,
             ),
-        ),
-    ]
+            _box("Games Played", str(gp), _rk(summary_all, "gamesPlayed")),
+            _box("Win %", _fmt_pct(win_pct), _rk(summary_all, "pointPct")),
+            _box("GF / GP", _fmt_num(gf_pg, 2), _rk(summary_all, "goalsForPerGame")),
+            _box(
+                "GA / GP",
+                _fmt_num(ga_pg, 2),
+                _rk(summary_all, "goalsAgainstPerGame", False),
+            ),
+            _box(
+                "Goal Diff",
+                _fmt_num(diff, 0, signed=True),
+                _ordinal(
+                    _league_rank_fn(
+                        summary_all,
+                        team_id,
+                        lambda r: (
+                            (r.get("goalsFor") or 0) - (r.get("goalsAgainst") or 0)
+                        ),
+                    )
+                ),
+            ),
+        ]
+    else:
+        headline_kpis = [
+            _box("Record", f"{wins}-{losses}-{otl}", _rk(summary_all, "wins")),
+            _box("Points", str(pts), _ordinal(league_pts_rank), highlight=True),
+            _box("Point %", _fmt_pct(point_pct), _rk(summary_all, "pointPct")),
+            _box("GF / GP", _fmt_num(gf_pg, 2), _rk(summary_all, "goalsForPerGame")),
+            _box(
+                "GA / GP",
+                _fmt_num(ga_pg, 2),
+                _rk(summary_all, "goalsAgainstPerGame", False),
+            ),
+            _box(
+                "Goal Diff",
+                _fmt_num(diff, 0, signed=True),
+                _ordinal(
+                    _league_rank_fn(
+                        summary_all,
+                        team_id,
+                        lambda r: (
+                            (r.get("goalsFor") or 0) - (r.get("goalsAgainst") or 0)
+                        ),
+                    )
+                ),
+            ),
+        ]
 
     # Compute PDO if present
     pdo_raw = pct.get("shootingPlusSavePct5v5")
@@ -1130,7 +1181,7 @@ def fetch_team_profile(team_abbrev: str, season: str | None = None) -> dict[str,
                 "wins": w,
                 "losses": l,
                 "otLosses": ot,
-                "record": f"{w}-{l}-{ot}",
+                "record": f"{w}-{l}" if game_type == 3 else f"{w}-{l}-{ot}",
                 "savePct": round(sv, 4),
                 "savePctDisplay": _fmt_sv_pct(sv),
                 "gaa": round(float(g.get("goalsAgainstAverage") or 0.0), 2),
@@ -1145,7 +1196,7 @@ def fetch_team_profile(team_abbrev: str, season: str | None = None) -> dict[str,
     recent_games = []
     upcoming_games = []
     for gm in schedule_raw.get("games") or []:
-        if gm.get("gameType") not in (2, 3):
+        if gm.get("gameType") != game_type:
             continue
         state = str(gm.get("gameState") or "")
         home = gm.get("homeTeam") or {}
@@ -1174,7 +1225,7 @@ def fetch_team_profile(team_abbrev: str, season: str | None = None) -> dict[str,
             o_score = int(opp.get("score") or 0)
             if t_score > o_score:
                 entry["result"] = "W"
-            elif entry["periodType"] in ("OT", "SO"):
+            elif game_type == 2 and entry["periodType"] in ("OT", "SO"):
                 entry["result"] = "OTL"
             else:
                 entry["result"] = "L"
@@ -1220,6 +1271,8 @@ def fetch_team_profile(team_abbrev: str, season: str | None = None) -> dict[str,
         "teamId": team_id,
         "seasonId": active_season,
         "seasonLabel": _fmt_season(active_season),
+        "gameType": game_type,
+        "hasStats": bool(summary or skaters_out),
         "header": {
             "teamName": team_name,
             "teamCommonName": team_common,

@@ -15,6 +15,13 @@ class Command(BaseCommand):
             default=None,
             help="Season ID in YYYYYYYY format (defaults to latest season in DB).",
         )
+        parser.add_argument(
+            "--game-type",
+            type=int,
+            default=2,
+            choices=[2, 3],
+            help="2 for Regular Season (default), 3 for Playoffs.",
+        )
 
     def handle(self, *args, **options):
         season_id = options["season"] or (
@@ -24,11 +31,14 @@ class Command(BaseCommand):
             .first()
             or "20262027"
         )
-        counts = refresh_all_moneypuck(season_id)
+        game_type = options["game_type"]
+        phase = "playoffs" if game_type == 3 else "regular"
+        counts = refresh_all_moneypuck(season_id, game_type=game_type)
         self.stdout.write(
             self.style.SUCCESS(
-                f"Cached MoneyPuck {season_id[:4]} CSVs: "
-                f"{counts['skaters']} skater rows, {counts['goalies']} goalie rows, "
-                f"{counts['teams']} team rows."
+                f"Cached MoneyPuck {season_id[:4]} ({phase}) CSVs: "
+                f"{counts.get('skaters', 0)} skater rows, "
+                f"{counts.get('goalies', 0)} goalie rows, "
+                f"{counts.get('teams', 0)} team rows."
             )
         )

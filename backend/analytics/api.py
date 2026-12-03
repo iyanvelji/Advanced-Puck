@@ -56,6 +56,7 @@ class StandingsResponse(Schema):
     seasonId: str
     seasonLabel: str
     availableSeasons: List[str]
+    hasPlayoffs: bool
     conferences: Dict[str, Dict[str, List[TeamStandingOut]]]
 
 
@@ -69,6 +70,10 @@ def format_toi(seconds: float) -> str:
     total = int(round(seconds or 0))
     mins, secs = divmod(total, 60)
     return f"{mins}:{secs:02d}"
+
+
+def _has_playoffs(season_id: str) -> bool:
+    return SkaterStat.objects.filter(season_id=season_id, game_type=3).exists()
 
 
 def serialize_team(row: TeamStanding) -> TeamStandingOut:
@@ -134,6 +139,7 @@ def get_standings(request, season: Optional[str] = None):
         seasonId=active_season,
         seasonLabel=format_season_label(active_season),
         availableSeasons=available_seasons,
+        hasPlayoffs=_has_playoffs(active_season),
         conferences=grouped,
     )
 
@@ -188,6 +194,8 @@ class GoalieOut(Schema):
 class PlayersLeadersResponse(Schema):
     seasonId: str
     seasonLabel: str
+    gameType: int
+    hasPlayoffs: bool
     goalieMinGp: int
     topPoints: List[SkaterOut]
     topGoals: List[SkaterOut]
@@ -200,30 +208,50 @@ class PlayerCategoryResponse(Schema):
     category: str
     seasonId: str
     seasonLabel: str
+    gameType: int
+    hasPlayoffs: bool
     goalieMinGp: int
     totalCount: int
     skaters: List[SkaterOut]
     goalies: List[GoalieOut]
 
 
-def _active_player_season(season: Optional[str] = None) -> str:
+def _active_player_season(season: Optional[str] = None, game_type: int = 2) -> str:
     if season:
         return season
     latest = (
-        SkaterStat.objects.values_list("season_id", flat=True)
+        SkaterStat.objects.filter(game_type=game_type)
+        .values_list("season_id", flat=True)
         .distinct()
         .order_by("-season_id")
         .first()
     )
+    if not latest and game_type == 3:
+        latest = (
+            SkaterStat.objects.filter(game_type=2)
+            .values_list("season_id", flat=True)
+            .distinct()
+            .order_by("-season_id")
+            .first()
+        )
     return latest or ""
 
 
-def _goalie_min_gp(season_id: str) -> int:
+def _goalie_min_gp(season_id: str, game_type: int = 2) -> int:
+    if game_type == 3:
+        max_gp = (
+            GoalieStat.objects.filter(season_id=season_id, game_type=3).aggregate(
+                m=Max("games_played")
+            )["m"]
+            or 0
+        )
+        return max(1, round(max_gp * 0.30))
+
     max_team_gp = (
         TeamStanding.objects.filter(season_id=season_id).aggregate(
             m=Max("games_played")
         )["m"]
-        or GoalieStat.objects.filter(season_id=season_id).aggregate(
+        or GoalieStat.objects.filter(season_id=season_id, game_type=2).aggregate(
             m=Max("games_played")
         )["m"]
         or 0
@@ -259,7 +287,7 @@ def _serialize_skaters(rows) -> List[SkaterOut]:
     ]
 
 
-def _serialize_goalies(rows) -> List[GoalieOut]:
+def _serialize_goalies(rows, game_type: int = 2) -> List[GoalieOut]:
     return [
         GoalieOut(
             rank=idx,
@@ -274,7 +302,11 @@ def _serialize_goalies(rows) -> List[GoalieOut]:
             wins=r.wins,
             losses=r.losses,
             otLosses=r.ot_losses,
-            record=f"{r.wins}-{r.losses}-{r.ot_losses}",
+            record=(
+                f"{r.wins}-{r.losses}"
+                if game_type == 3
+                else f"{r.wins}-{r.losses}-{r.ot_losses}"
+            ),
             savePct=r.save_pct,
             savePctDisplay=f"{r.save_pct:.3f}".lstrip("0")
             if r.save_pct < 1
@@ -289,18 +321,21 @@ def _serialize_goalies(rows) -> List[GoalieOut]:
 
 
 @api.get("/players/leaders", response=PlayersLeadersResponse)
-def get_player_leaders(request, season: Optional[str] = None):
-    active_season = _active_player_season(season)
-    min_gp = _goalie_min_gp(active_season)
+def get_player_leaders(request, season: Optional[str] = None, game_type: int = 2):
+    gt = 3 if game_type == 3 else 2
+    active_season = _active_player_season(season, game_type=gt)
+    min_gp = _goalie_min_gp(active_season, game_type=gt)
 
-    skaters = SkaterStat.objects.filter(season_id=active_season)
+    skaters = SkaterStat.objects.filter(season_id=active_season, game_type=gt)
     goalies = GoalieStat.objects.filter(
-        season_id=active_season, games_played__gte=min_gp
+        season_id=active_season, game_type=gt, games_played__gte=min_gp
     )
 
     return PlayersLeadersResponse(
         seasonId=active_season,
         seasonLabel=format_season_label(active_season),
+        gameType=gt,
+        hasPlayoffs=_has_playoffs(active_season),
         goalieMinGp=min_gp,
         topPoints=_serialize_skaters(
             skaters.order_by("-points", "-goals", "games_played")[:5]
@@ -309,7 +344,7 @@ def get_player_leaders(request, season: Optional[str] = None):
             skaters.order_by("-goals", "-points", "games_played")[:5]
         ),
         topGoalies=_serialize_goalies(
-            goalies.order_by("-save_pct", "gaa", "-wins")[:5]
+            goalies.order_by("-save_pct", "gaa", "-wins")[:5], game_type=gt
         ),
         topDefensemen=_serialize_skaters(
             skaters.filter(position_code="D").order_by(
@@ -330,27 +365,32 @@ def get_player_category(
     category: str,
     season: Optional[str] = None,
     qualified_only: bool = True,
+    game_type: int = 2,
 ):
-    active_season = _active_player_season(season)
-    min_gp = _goalie_min_gp(active_season)
+    gt = 3 if game_type == 3 else 2
+    active_season = _active_player_season(season, game_type=gt)
+    min_gp = _goalie_min_gp(active_season, game_type=gt)
+    has_playoffs = _has_playoffs(active_season)
 
     if category == "goalies":
-        qs = GoalieStat.objects.filter(season_id=active_season)
+        qs = GoalieStat.objects.filter(season_id=active_season, game_type=gt)
         if qualified_only:
             qs = qs.filter(games_played__gte=min_gp)
         rows = list(qs.order_by("-save_pct", "gaa", "-wins"))
-        serialized = _serialize_goalies(rows)
+        serialized = _serialize_goalies(rows, game_type=gt)
         return PlayerCategoryResponse(
             category=category,
             seasonId=active_season,
             seasonLabel=format_season_label(active_season),
+            gameType=gt,
+            hasPlayoffs=has_playoffs,
             goalieMinGp=min_gp,
             totalCount=len(serialized),
             skaters=[],
             goalies=serialized,
         )
 
-    skaters = SkaterStat.objects.filter(season_id=active_season)
+    skaters = SkaterStat.objects.filter(season_id=active_season, game_type=gt)
     if category == "points":
         rows = list(skaters.order_by("-points", "-goals", "games_played"))
     elif category == "goals":
@@ -373,6 +413,8 @@ def get_player_category(
         category=category,
         seasonId=active_season,
         seasonLabel=format_season_label(active_season),
+        gameType=gt,
+        hasPlayoffs=has_playoffs,
         goalieMinGp=min_gp,
         totalCount=len(serialized_skaters),
         skaters=serialized_skaters,
@@ -396,22 +438,29 @@ class PlayerSearchResponse(Schema):
 
 
 @api.get("/players/search", response=PlayerSearchResponse)
-def search_players(request, q: str = "", limit: int = 12):
+def search_players(
+    request,
+    q: str = "",
+    limit: int = 12,
+    season: Optional[str] = None,
+    game_type: int = 2,
+):
     query = q.strip()
     if len(query) < 2:
         return PlayerSearchResponse(query=query, results=[])
 
-    active_season = _active_player_season()
+    gt = 3 if game_type == 3 else 2
+    active_season = _active_player_season(season, game_type=gt)
     safe_limit = max(1, min(limit, 30))
 
     skater_matches = (
-        SkaterStat.objects.filter(season_id=active_season)
+        SkaterStat.objects.filter(season_id=active_season, game_type=gt)
         .filter(Q(full_name__icontains=query) | Q(current_team__icontains=query))
         .order_by("-points", "-goals")[:safe_limit]
     )
 
     goalie_matches = (
-        GoalieStat.objects.filter(season_id=active_season)
+        GoalieStat.objects.filter(season_id=active_season, game_type=gt)
         .filter(Q(full_name__icontains=query) | Q(current_team__icontains=query))
         .order_by("-games_played", "-save_pct")[:safe_limit]
     )
@@ -440,6 +489,9 @@ def search_players(request, q: str = "", limit: int = 12):
         sv_str = (
             f"{g.save_pct:.3f}".lstrip("0") if g.save_pct < 1 else f"{g.save_pct:.3f}"
         )
+        rec_str = (
+            f"{g.wins}-{g.losses}" if gt == 3 else f"{g.wins}-{g.losses}-{g.ot_losses}"
+        )
         combined.append(
             (
                 priority * 1000 + g.wins * 3,
@@ -450,7 +502,7 @@ def search_players(request, q: str = "", limit: int = 12):
                     position="G",
                     headshotUrl=g.headshot_url,
                     teamLogo=g.team_logo,
-                    statSummary=f"{sv_str} SV% · {g.wins}-{g.losses}-{g.ot_losses}",
+                    statSummary=f"{sv_str} SV% · {rec_str}",
                 ),
             )
         )
@@ -463,17 +515,27 @@ def search_players(request, q: str = "", limit: int = 12):
 
 
 @api.get("/players/{player_id}", response=Dict[str, Any])
-def get_player_detail(request, player_id: int):
+def get_player_detail(
+    request,
+    player_id: int,
+    season: Optional[str] = None,
+    game_type: int = 2,
+):
     try:
-        return fetch_player_profile(player_id)
+        return fetch_player_profile(player_id, season=season, game_type=game_type)
     except ValueError as exc:
         raise HttpError(404, str(exc))
 
 
 @api.get("/teams/{team_abbrev}", response=Dict[str, Any])
-def get_team_detail(request, team_abbrev: str, season: Optional[str] = None):
+def get_team_detail(
+    request,
+    team_abbrev: str,
+    season: Optional[str] = None,
+    game_type: int = 2,
+):
     try:
-        return fetch_team_profile(team_abbrev, season=season)
+        return fetch_team_profile(team_abbrev, season=season, game_type=game_type)
     except ValueError as exc:
         raise HttpError(404, str(exc))
 
@@ -487,8 +549,32 @@ def trigger_nightly_ingest(request):
         raise HttpError(403, "Invalid or missing ingest secret.")
 
     standings_count = fetch_and_store_standings()
-    season_id, skater_count, rookie_count, goalie_count = fetch_and_store_players()
-    mp_counts = refresh_all_moneypuck(season_id)
+    season_id, skater_count, rookie_count, goalie_count = fetch_and_store_players(
+        game_type=2
+    )
+
+    # Ingest playoffs automatically once Round 1 starts (returns 0 safely before playoffs)
+    playoff_skaters = playoff_rookies = playoff_goalies = 0
+    try:
+        _, playoff_skaters, playoff_rookies, playoff_goalies = fetch_and_store_players(
+            season_id=season_id, game_type=3
+        )
+    except Exception:
+        pass
+
+    # MoneyPuck may return 404 right at the start of 2027-28 or before playoffs begin
+    mp_regular: Dict[str, Any] = {}
+    mp_playoffs: Dict[str, Any] = {}
+    try:
+        mp_regular = refresh_all_moneypuck(season_id, game_type=2)
+    except Exception as exc:
+        mp_regular = {"error": str(exc)}
+
+    if playoff_skaters > 0:
+        try:
+            mp_playoffs = refresh_all_moneypuck(season_id, game_type=3)
+        except Exception as exc:
+            mp_playoffs = {"error": str(exc)}
 
     cache.clear()
 
@@ -499,5 +585,8 @@ def trigger_nightly_ingest(request):
         "skaters": skater_count,
         "rookies": rookie_count,
         "goalies": goalie_count,
-        "moneyPuck": mp_counts,
+        "playoffSkaters": playoff_skaters,
+        "playoffGoalies": playoff_goalies,
+        "moneyPuckRegular": mp_regular,
+        "moneyPuckPlayoffs": mp_playoffs,
     }

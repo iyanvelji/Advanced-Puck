@@ -13,14 +13,24 @@ class Command(BaseCommand):
             default=None,
             help="Optional season ID in YYYYYYYY format (e.g. 20262027).",
         )
+        parser.add_argument(
+            "--game-type",
+            type=int,
+            default=2,
+            choices=[2, 3],
+            help="2 for Regular Season (default), 3 for Playoffs.",
+        )
 
     def handle(self, *args, **options):
+        game_type = options["game_type"]
         season_id, skater_count, rookie_count, goalie_count = fetch_and_store_players(
-            season_id=options["season"]
+            season_id=options["season"],
+            game_type=game_type,
         )
+        phase = "playoffs" if game_type == 3 else "regular season"
         self.stdout.write(
             self.style.SUCCESS(
                 f"Ingested {skater_count} skaters ({rookie_count} rookies) and "
-                f"{goalie_count} goalies for season {season_id}."
+                f"{goalie_count} goalies for season {season_id} ({phase})."
             )
         )

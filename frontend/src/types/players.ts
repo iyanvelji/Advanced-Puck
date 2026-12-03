@@ -1,3 +1,5 @@
+import type { GameType } from "./standings";
+
 export type PlayerCategoryKey =
   | "points"
   | "goals"
@@ -52,6 +54,8 @@ export interface GoalieStatRow {
 export interface PlayersLeadersResponse {
   seasonId: string;
   seasonLabel: string;
+  gameType: GameType;
+  hasPlayoffs: boolean;
   goalieMinGp: number;
   topPoints: SkaterStatRow[];
   topGoals: SkaterStatRow[];
@@ -64,6 +68,8 @@ export interface PlayerCategoryResponse {
   category: PlayerCategoryKey;
   seasonId: string;
   seasonLabel: string;
+  gameType: GameType;
+  hasPlayoffs: boolean;
   goalieMinGp: number;
   totalCount: number;
   skaters: SkaterStatRow[];
@@ -179,6 +185,9 @@ export interface PlayerProfileResponse {
   playerId: number;
   seasonId: string;
   seasonLabel: string;
+  gameType: GameType;
+  hasPlayoffs: boolean;
+  hasStats: boolean;
   isGoalie: boolean;
   bio: {
     fullName: string;

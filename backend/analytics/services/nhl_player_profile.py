@@ -105,7 +105,7 @@ def _safe_get_json(url: str, params: dict[str, Any] | None = None) -> dict[str, 
 
 
 def _fetch_stats_report(
-    role: str, report: str, player_id: int, season_id: str
+    role: str, report: str, player_id: int, season_id: str, game_type: int = 2
 ) -> dict[str, Any]:
     url = f"{NHL_STATS_API_BASE}/{role}/{report}"
     payload = _safe_get_json(
@@ -113,7 +113,7 @@ def _fetch_stats_report(
         params={
             "isAggregate": "false",
             "isGame": "false",
-            "cayenneExp": f"playerId={player_id} and seasonId={season_id} and gameTypeId=2",
+            "cayenneExp": f"playerId={player_id} and seasonId={season_id} and gameTypeId={game_type}",
             "limit": 1,
         },
     )
@@ -122,10 +122,10 @@ def _fetch_stats_report(
 
 
 def _fetch_league_report(
-    role: str, report: str, season_id: str
+    role: str, report: str, season_id: str, game_type: int = 2
 ) -> list[dict[str, Any]]:
-    """Fetch and cache (1 hr) all regular-season league rows for a player report."""
-    key = f"nhl_league_rep_v1_{season_id}_{role}_{report}"
+    """Fetch and cache (1 hr) all league rows for a player report and game type."""
+    key = f"nhl_league_rep_v2_{season_id}_{game_type}_{role}_{report}"
     cached = cache.get(key)
     if cached is not None:
         return cached
@@ -141,7 +141,7 @@ def _fetch_league_report(
                     params={
                         "isAggregate": "false",
                         "isGame": "false",
-                        "cayenneExp": f"seasonId={season_id} and gameTypeId=2",
+                        "cayenneExp": f"seasonId={season_id} and gameTypeId={game_type}",
                         "start": start,
                         "limit": 100,
                     },
@@ -416,8 +416,13 @@ def _parse_goalie_edge(edge_raw: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def fetch_player_profile(player_id: int) -> dict[str, Any]:
-    cache_key = f"nhl_player_profile_v4_{player_id}"
+def fetch_player_profile(
+    player_id: int, season: str | None = None, game_type: int = 2
+) -> dict[str, Any]:
+    if season is not None and not (season.isdigit() and len(season) == 8):
+        raise ValueError("Invalid season format.")
+    game_type = 3 if game_type == 3 else 2
+    cache_key = f"nhl_player_profile_v5_{player_id}_{season or 'current'}_{game_type}"
     cached = cache.get(cache_key)
     if cached:
         return cached
@@ -428,42 +433,56 @@ def fetch_player_profile(player_id: int) -> dict[str, Any]:
 
     position = str(landing.get("position") or "")
     is_goalie = position == "G"
-    active_season = _resolve_active_season(landing)
+    active_season = season or _resolve_active_season(landing)
 
     with ThreadPoolExecutor(max_workers=10) as pool:
         gamelog_future = pool.submit(
-            _safe_get_json, f"{NHL_WEB_API_BASE}/v1/player/{player_id}/game-log/now"
+            _safe_get_json,
+            f"{NHL_WEB_API_BASE}/v1/player/{player_id}/game-log/{active_season}/{game_type}",
         )
         mp_future = pool.submit(
             get_goalie_moneypuck if is_goalie else get_skater_moneypuck,
             player_id,
             active_season,
+            game_type,
         )
 
         if is_goalie:
             edge_future = pool.submit(
                 _safe_get_json,
-                f"{NHL_WEB_API_BASE}/v1/edge/goalie-detail/{player_id}/now",
+                f"{NHL_WEB_API_BASE}/v1/edge/goalie-detail/{player_id}/{active_season}/{game_type}",
             )
             report_futures = {
                 name: pool.submit(
-                    _fetch_stats_report, "goalie", name, player_id, active_season
+                    _fetch_stats_report,
+                    "goalie",
+                    name,
+                    player_id,
+                    active_season,
+                    game_type,
                 )
                 for name in ("summary", "advanced", "savesByStrength")
             }
             league_futures = {
-                name: pool.submit(_fetch_league_report, "goalie", name, active_season)
+                name: pool.submit(
+                    _fetch_league_report, "goalie", name, active_season, game_type
+                )
                 for name in ("summary", "advanced", "savesByStrength")
             }
             mp_dists_future = None
         else:
             edge_future = pool.submit(
                 _safe_get_json,
-                f"{NHL_WEB_API_BASE}/v1/edge/skater-detail/{player_id}/now",
+                f"{NHL_WEB_API_BASE}/v1/edge/skater-detail/{player_id}/{active_season}/{game_type}",
             )
             report_futures = {
                 name: pool.submit(
-                    _fetch_stats_report, "skater", name, player_id, active_season
+                    _fetch_stats_report,
+                    "skater",
+                    name,
+                    player_id,
+                    active_season,
+                    game_type,
                 )
                 for name in (
                     "summary",
@@ -476,11 +495,13 @@ def fetch_player_profile(player_id: int) -> dict[str, Any]:
                 )
             }
             league_futures = {
-                name: pool.submit(_fetch_league_report, "skater", name, active_season)
+                name: pool.submit(
+                    _fetch_league_report, "skater", name, active_season, game_type
+                )
                 for name in ("summary", "realtime")
             }
             mp_dists_future = pool.submit(
-                get_skater_league_distributions, active_season
+                get_skater_league_distributions, active_season, game_type
             )
 
         gamelog_raw = gamelog_future.result()
@@ -555,9 +576,28 @@ def fetch_player_profile(player_id: int) -> dict[str, Any]:
         else "Undrafted"
     )
 
-    featured_reg = (
-        (landing.get("featuredStats") or {}).get("regularSeason") or {}
-    ).get("subSeason") or {}
+    featured = landing.get("featuredStats") or {}
+    season_row = next(
+        (
+            st
+            for st in (landing.get("seasonTotals") or [])
+            if str(st.get("season")) == str(active_season)
+            and st.get("leagueAbbrev") == "NHL"
+            and st.get("gameTypeId") == game_type
+        ),
+        {},
+    )
+    featured_sub = (
+        ((featured.get("regularSeason") or {}).get("subSeason") or {})
+        if game_type == 2 and str(featured.get("season")) == str(active_season)
+        else season_row
+    )
+    has_playoffs = any(
+        str(st.get("season")) == str(active_season)
+        and st.get("leagueAbbrev") == "NHL"
+        and st.get("gameTypeId") == 3
+        for st in (landing.get("seasonTotals") or [])
+    )
     career_reg = (landing.get("careerTotals") or {}).get("regularSeason") or {}
     career_playoffs = (landing.get("careerTotals") or {}).get("playoffs") or {}
 
@@ -571,14 +611,14 @@ def fetch_player_profile(player_id: int) -> dict[str, Any]:
         adv = reports.get("advanced") or {}
         by_str = reports.get("savesByStrength") or {}
 
-        gp = summary.get("gamesPlayed", featured_reg.get("gamesPlayed", 0))
-        wins = summary.get("wins", featured_reg.get("wins", 0))
-        losses = summary.get("losses", featured_reg.get("losses", 0))
-        otl = summary.get("otLosses", featured_reg.get("otLosses", 0))
-        sv_pct = summary.get("savePct", featured_reg.get("savePctg"))
-        gaa = summary.get("goalsAgainstAverage", featured_reg.get("goalsAgainstAvg"))
-        so = summary.get("shutouts", featured_reg.get("shutouts", 0))
-        sa = summary.get("shotsAgainst", 0)
+        gp = summary.get("gamesPlayed", featured_sub.get("gamesPlayed", 0)) or 0
+        wins = summary.get("wins", featured_sub.get("wins", 0)) or 0
+        losses = summary.get("losses", featured_sub.get("losses", 0)) or 0
+        otl = summary.get("otLosses", featured_sub.get("otLosses", 0)) or 0
+        sv_pct = summary.get("savePct", featured_sub.get("savePctg"))
+        gaa = summary.get("goalsAgainstAverage", featured_sub.get("goalsAgainstAvg"))
+        so = summary.get("shutouts", featured_sub.get("shutouts", 0)) or 0
+        sa = summary.get("shotsAgainst", 0) or 0
 
         gl_win_pct = (wins / gp) if gp else None
         gl_win_pop = [
@@ -595,7 +635,9 @@ def fetch_player_profile(player_id: int) -> dict[str, Any]:
         headline_kpis = [
             _box("GP", str(gp), _nhl_pct(gp, "summary", "gamesPlayed")),
             _box(
-                "Record", f"{wins}-{losses}-{otl}", _pctile_str(gl_win_pct, gl_win_pop)
+                "Record",
+                f"{wins}-{losses}" if game_type == 3 else f"{wins}-{losses}-{otl}",
+                _pctile_str(gl_win_pct, gl_win_pop),
             ),
             _box(
                 "SV%",
@@ -897,11 +939,11 @@ def fetch_player_profile(player_id: int) -> dict[str, Any]:
         toi = reports.get("timeonice") or {}
         pp = reports.get("powerplay") or {}
 
-        gp = summary.get("gamesPlayed", featured_reg.get("gamesPlayed", 0))
-        goals = summary.get("goals", featured_reg.get("goals", 0))
-        assists = summary.get("assists", featured_reg.get("assists", 0))
-        points = summary.get("points", featured_reg.get("points", 0))
-        pm = summary.get("plusMinus", featured_reg.get("plusMinus", 0))
+        gp = summary.get("gamesPlayed", featured_sub.get("gamesPlayed", 0)) or 0
+        goals = summary.get("goals", featured_sub.get("goals", 0)) or 0
+        assists = summary.get("assists", featured_sub.get("assists", 0)) or 0
+        points = summary.get("points", featured_sub.get("points", 0)) or 0
+        pm = summary.get("plusMinus", featured_sub.get("plusMinus", 0)) or 0
 
         toi_sec = summary.get("timeOnIcePerGame")
         if toi_sec is None:
@@ -959,15 +1001,15 @@ def fetch_player_profile(player_id: int) -> dict[str, Any]:
             for r in (league_reports.get("realtime") or [])
         ]
 
-        sog_val = summary.get("shots", featured_reg.get("shots"))
-        sh_pct_val = summary.get("shootingPct", featured_reg.get("shootingPctg"))
-        gwg_val = summary.get("gameWinningGoals", featured_reg.get("gameWinningGoals"))
-        otg_val = summary.get("otGoals", featured_reg.get("otGoals"))
-        pp_pts_val = summary.get("ppPoints", featured_reg.get("powerPlayPoints"))
-        pp_g_val = summary.get("ppGoals", featured_reg.get("powerPlayGoals"))
-        sh_pts_val = summary.get("shPoints", featured_reg.get("shorthandedPoints"))
-        sh_g_val = summary.get("shGoals", featured_reg.get("shorthandedGoals"))
-        pim_val = summary.get("penaltyMinutes", featured_reg.get("pim"))
+        sog_val = summary.get("shots", featured_sub.get("shots"))
+        sh_pct_val = summary.get("shootingPct", featured_sub.get("shootingPctg"))
+        gwg_val = summary.get("gameWinningGoals", featured_sub.get("gameWinningGoals"))
+        otg_val = summary.get("otGoals", featured_sub.get("otGoals"))
+        pp_pts_val = summary.get("ppPoints", featured_sub.get("powerPlayPoints"))
+        pp_g_val = summary.get("ppGoals", featured_sub.get("powerPlayGoals"))
+        sh_pts_val = summary.get("shPoints", featured_sub.get("shorthandedPoints"))
+        sh_g_val = summary.get("shGoals", featured_sub.get("shorthandedGoals"))
+        pim_val = summary.get("penaltyMinutes", featured_sub.get("pim"))
 
         ev_toi_sec = (
             toi.get("evTimeOnIcePerGame")
@@ -1412,8 +1454,11 @@ def fetch_player_profile(player_id: int) -> dict[str, Any]:
         ]
 
     # Game log normalization (most recent first)
+    raw_games = gamelog_raw.get("gameLog")
+    if raw_games is None and game_type == 2 and not season:
+        raw_games = landing.get("last5Games")
     game_log = []
-    for g in gamelog_raw.get("gameLog") or landing.get("last5Games") or []:
+    for g in raw_games or []:
         game_log.append(
             {
                 "gameId": g.get("gameId"),
@@ -1489,6 +1534,9 @@ def fetch_player_profile(player_id: int) -> dict[str, Any]:
         "playerId": player_id,
         "seasonId": active_season,
         "seasonLabel": _fmt_season(active_season),
+        "gameType": game_type,
+        "hasPlayoffs": has_playoffs,
+        "hasStats": bool(summary or featured_sub),
         "isGoalie": is_goalie,
         "bio": {
             "fullName": full_name,

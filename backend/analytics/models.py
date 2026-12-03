@@ -59,6 +59,9 @@ class TeamStanding(models.Model):
 
 class SkaterStat(models.Model):
     season_id = models.CharField(max_length=8, db_index=True)
+    game_type = models.PositiveSmallIntegerField(
+        default=2, db_index=True
+    )  # 2 = Regular, 3 = Playoffs
     player_id = models.IntegerField(db_index=True)
     full_name = models.CharField(max_length=120)
     team_abbrevs = models.CharField(max_length=30)
@@ -84,18 +87,22 @@ class SkaterStat(models.Model):
     class Meta:
         constraints = [
             models.UniqueConstraint(
-                fields=["season_id", "player_id"],
-                name="unique_skater_stat_per_season",
+                fields=["season_id", "game_type", "player_id"],
+                name="unique_skater_stat_per_season_game_type",
             )
         ]
         ordering = ["-points", "-goals", "games_played"]
 
     def __str__(self) -> str:
-        return f"{self.season_id} - {self.full_name} ({self.points} pts)"
+        phase = "Playoffs" if self.game_type == 3 else "Regular"
+        return f"{self.season_id} ({phase}) - {self.full_name} ({self.points} pts)"
 
 
 class GoalieStat(models.Model):
     season_id = models.CharField(max_length=8, db_index=True)
+    game_type = models.PositiveSmallIntegerField(
+        default=2, db_index=True
+    )  # 2 = Regular, 3 = Playoffs
     player_id = models.IntegerField(db_index=True)
     full_name = models.CharField(max_length=120)
     team_abbrevs = models.CharField(max_length=30)
@@ -120,11 +127,12 @@ class GoalieStat(models.Model):
     class Meta:
         constraints = [
             models.UniqueConstraint(
-                fields=["season_id", "player_id"],
-                name="unique_goalie_stat_per_season",
+                fields=["season_id", "game_type", "player_id"],
+                name="unique_goalie_stat_per_season_game_type",
             )
         ]
         ordering = ["-save_pct", "gaa", "-wins"]
 
     def __str__(self) -> str:
-        return f"{self.season_id} - {self.full_name} ({self.save_pct:.3f})"
+        phase = "Playoffs" if self.game_type == 3 else "Regular"
+        return f"{self.season_id} ({phase}) - {self.full_name} ({self.save_pct:.3f})"

@@ -1,5 +1,6 @@
 export type NavSection = "teams" | "players";
 export type Conference = "Eastern" | "Western";
+export type GameType = 2 | 3;
 
 export interface TeamStanding {
   id: number;
@@ -34,5 +35,6 @@ export interface StandingsResponse {
   seasonId: string;
   seasonLabel: string;
   availableSeasons: string[];
+  hasPlayoffs: boolean;
   conferences: Record<Conference, Record<string, TeamStanding[]>>;
 }

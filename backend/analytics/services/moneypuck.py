@@ -19,11 +19,21 @@ def _season_year(season_id: str) -> str:
     return s[:4] if len(s) >= 4 and s[:4].isdigit() else "2026"
 
 
-def _data_dir(year: str) -> Path:
+def _phase(game_type: int = 2) -> str:
+    return "playoffs" if game_type == 3 else "regular"
+
+
+def _data_dir(year: str, phase: str = "regular") -> Path:
     if os.getenv("RENDER"):
-        base = Path("/tmp/moneypuck") / year
+        base = Path("/tmp/moneypuck") / year / phase
     else:
-        base = Path(getattr(settings, "BASE_DIR", ".")) / "data" / "moneypuck" / year
+        base = (
+            Path(getattr(settings, "BASE_DIR", "."))
+            / "data"
+            / "moneypuck"
+            / year
+            / phase
+        )
     base.mkdir(parents=True, exist_ok=True)
     return base
 
@@ -133,13 +143,19 @@ def _team_rank_badge(
     return _ordinal(_rank_in_list(value, pop, higher_is_better))
 
 
-def download_moneypuck_csv(dataset: str, season_id: str, force: bool = False) -> Path:
+def download_moneypuck_csv(
+    dataset: str,
+    season_id: str,
+    game_type: int = 2,
+    force: bool = False,
+) -> Path | None:
     """
     Download an official season-level CSV listed on https://moneypuck.com/data.htm
     ('skaters', 'goalies', or 'teams') and cache it on disk.
     """
     year = _season_year(season_id)
-    dest = _data_dir(year) / f"{dataset}.csv"
+    phase = _phase(game_type)
+    dest = _data_dir(year, phase) / f"{dataset}.csv"
 
     if (
         not force
@@ -149,7 +165,7 @@ def download_moneypuck_csv(dataset: str, season_id: str, force: bool = False) ->
     ):
         return dest
 
-    url = f"{MONEYPUCK_BASE}/{year}/regular/{dataset}.csv"
+    url = f"{MONEYPUCK_BASE}/{year}/{phase}/{dataset}.csv"
     try:
         with httpx.Client(
             follow_redirects=True,
@@ -157,25 +173,34 @@ def download_moneypuck_csv(dataset: str, season_id: str, force: bool = False) ->
             headers={"User-Agent": "NHL-Analytics-App/1.0 (+MoneyPuck Data Consumer)"},
         ) as client:
             resp = client.get(url)
+            if resp.status_code == 404:
+                return dest if (dest.exists() and dest.stat().st_size > 0) else None
             resp.raise_for_status()
             dest.write_bytes(resp.content)
-            cache.delete(f"mp_dataset_v1_{year}_{dataset}")
+            cache.delete(f"mp_dataset_v2_{year}_{phase}_{dataset}")
     except httpx.HTTPError:
         if dest.exists() and dest.stat().st_size > 0:
             return dest
-        raise
+        return None
     return dest
 
 
-def _load_dataset(dataset: str, season_id: str) -> list[dict[str, str]]:
+def _load_dataset(
+    dataset: str, season_id: str, game_type: int = 2
+) -> list[dict[str, str]]:
     year = _season_year(season_id)
-    mem_key = f"mp_dataset_v1_{year}_{dataset}"
+    phase = _phase(game_type)
+    mem_key = f"mp_dataset_v2_{year}_{phase}_{dataset}"
     cached = cache.get(mem_key)
     if cached is not None:
         return cached
 
     try:
-        csv_path = download_moneypuck_csv(dataset, season_id, force=False)
+        csv_path = download_moneypuck_csv(
+            dataset, season_id, game_type=game_type, force=False
+        )
+        if csv_path is None:
+            return []
         text = csv_path.read_text(encoding="utf-8-sig", errors="replace")
         rows = list(csv.DictReader(io.StringIO(text)))
     except Exception:
@@ -186,32 +211,41 @@ def _load_dataset(dataset: str, season_id: str) -> list[dict[str, str]]:
     return rows
 
 
-def refresh_all_moneypuck(season_id: str) -> dict[str, int]:
+def refresh_all_moneypuck(season_id: str, game_type: int = 2) -> dict[str, int]:
     """Force-refresh all three MoneyPuck season CSVs for the active season."""
     counts: dict[str, int] = {}
     year = _season_year(season_id)
+    phase = _phase(game_type)
     for ds in ("skaters", "goalies", "teams"):
-        csv_path = download_moneypuck_csv(ds, season_id, force=True)
+        csv_path = download_moneypuck_csv(
+            ds, season_id, game_type=game_type, force=True
+        )
+        if csv_path is None:
+            counts[ds] = 0
+            continue
         text = csv_path.read_text(encoding="utf-8-sig", errors="replace")
         rows = list(csv.DictReader(io.StringIO(text)))
-        cache.set(f"mp_dataset_v1_{year}_{ds}", rows, MEMORY_TTL_SECONDS)
+        cache.set(f"mp_dataset_v2_{year}_{phase}_{ds}", rows, MEMORY_TTL_SECONDS)
         counts[ds] = len(rows)
-    cache.delete(f"mp_skater_dists_v1_{year}")
+    cache.delete(f"mp_skater_dists_v2_{year}_{phase}")
     return counts
 
 
-def get_skater_league_distributions(season_id: str) -> dict[str, list[float]]:
+def get_skater_league_distributions(
+    season_id: str, game_type: int = 2
+) -> dict[str, list[float]]:
     """
     Cached league-wide numeric distributions derived from MoneyPuck skaters.csv
     so nhl_player_profile.py can compute instant percentiles without extra API calls.
     """
     year = _season_year(season_id)
-    mem_key = f"mp_skater_dists_v1_{year}"
+    phase = _phase(game_type)
+    mem_key = f"mp_skater_dists_v2_{year}_{phase}"
     cached = cache.get(mem_key)
     if cached is not None:
         return cached
 
-    rows = _load_dataset("skaters", season_id)
+    rows = _load_dataset("skaters", season_id, game_type=game_type)
     if not rows:
         return {}
 
@@ -1027,8 +1061,10 @@ def _build_skater_situation(
     }
 
 
-def get_skater_moneypuck(player_id: int, season_id: str) -> dict[str, Any] | None:
-    rows = _load_dataset("skaters", season_id)
+def get_skater_moneypuck(
+    player_id: int, season_id: str, game_type: int = 2
+) -> dict[str, Any] | None:
+    rows = _load_dataset("skaters", season_id, game_type=game_type)
     if not rows:
         return None
 
@@ -1491,8 +1527,10 @@ def _build_goalie_situation(
     }
 
 
-def get_goalie_moneypuck(player_id: int, season_id: str) -> dict[str, Any] | None:
-    rows = _load_dataset("goalies", season_id)
+def get_goalie_moneypuck(
+    player_id: int, season_id: str, game_type: int = 2
+) -> dict[str, Any] | None:
+    rows = _load_dataset("goalies", season_id, game_type=game_type)
     if not rows:
         return None
 
@@ -2057,8 +2095,10 @@ def _build_team_situation(
     }
 
 
-def get_team_moneypuck(team_abbrev: str, season_id: str) -> dict[str, Any] | None:
-    rows = _load_dataset("teams", season_id)
+def get_team_moneypuck(
+    team_abbrev: str, season_id: str, game_type: int = 2
+) -> dict[str, Any] | None:
+    rows = _load_dataset("teams", season_id, game_type=game_type)
     if not rows:
         return None
 
