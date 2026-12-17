@@ -1,3 +1,4 @@
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from typing import Any
@@ -149,25 +150,85 @@ def _get_team_directory() -> dict[str, dict[str, Any]]:
     return directory
 
 
+TEAM_REPORT_SORTS: dict[str, list[dict[str, str]]] = {
+    "summary": [
+        {"property": "points", "direction": "DESC"},
+        {"property": "wins", "direction": "DESC"},
+        {"property": "teamId", "direction": "ASC"},
+    ],
+    "percentages": [
+        {"property": "satPct", "direction": "DESC"},
+        {"property": "teamId", "direction": "ASC"},
+    ],
+    "realtime": [
+        {"property": "hits", "direction": "DESC"},
+        {"property": "teamId", "direction": "ASC"},
+    ],
+    "powerplay": [
+        {"property": "powerPlayPct", "direction": "DESC"},
+        {"property": "teamId", "direction": "ASC"},
+    ],
+    "penaltykill": [
+        {"property": "penaltyKillPct", "direction": "DESC"},
+        {"property": "teamId", "direction": "ASC"},
+    ],
+    "faceoffpercentages": [
+        {"property": "faceoffWinPct", "direction": "DESC"},
+        {"property": "teamId", "direction": "ASC"},
+    ],
+    "goalsbyperiod": [
+        {"property": "evGoalsFor", "direction": "DESC"},
+        {"property": "teamId", "direction": "ASC"},
+    ],
+    "leadingtrailing": [
+        {"property": "winsLeadPeriod1", "direction": "DESC"},
+        {"property": "teamId", "direction": "ASC"},
+    ],
+    "penalties": [
+        {"property": "penaltyMinutes", "direction": "DESC"},
+        {"property": "teamId", "direction": "ASC"},
+    ],
+}
+
+
 def _fetch_league_team_report(
     report: str, season_id: str, game_type: int = 2
 ) -> list[dict[str, Any]]:
     """Fetch all teams for a given stats report and game type (cached across team pages)."""
-    cache_key = f"nhl_team_report_v2_{season_id}_{game_type}_{report}"
+    cache_key = f"nhl_team_report_v3_{season_id}_{game_type}_{report}"
     cached = cache.get(cache_key)
     if cached is not None:
         return cached
 
-    payload = _safe_get_json(
-        f"{NHL_STATS_API_BASE}/team/{report}",
-        params={
-            "isAggregate": "false",
-            "isGame": "false",
-            "cayenneExp": f"seasonId={season_id} and gameTypeId={game_type}",
-            "limit": 100,
-        },
+    cayenne_exp = (
+        f"gameTypeId={game_type} and seasonId<={season_id} and seasonId>={season_id}"
     )
-    rows = payload.get("data") or []
+    fallback_sort = [
+        {"property": "gamesPlayed", "direction": "DESC"},
+        {"property": "teamId", "direction": "ASC"},
+    ]
+    sort_candidates = [
+        TEAM_REPORT_SORTS.get(report, fallback_sort),
+        fallback_sort,
+    ]
+
+    rows: list[dict[str, Any]] = []
+    for sort_spec in sort_candidates:
+        payload = _safe_get_json(
+            f"{NHL_STATS_API_BASE}/team/{report}",
+            params={
+                "isAggregate": "false",
+                "isGame": "false",
+                "cayenneExp": cayenne_exp,
+                "sort": json.dumps(sort_spec, separators=(",", ":")),
+                "start": 0,
+                "limit": 100,
+            },
+        )
+        rows = payload.get("data") or []
+        if rows:
+            break
+
     if rows:
         cache.set(cache_key, rows, CACHE_TTL_SECONDS)
     return rows

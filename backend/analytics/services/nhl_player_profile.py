@@ -1,3 +1,4 @@
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from typing import Any
@@ -104,58 +105,104 @@ def _safe_get_json(url: str, params: dict[str, Any] | None = None) -> dict[str, 
     return {}
 
 
-def _fetch_stats_report(
-    role: str, report: str, player_id: int, season_id: str, game_type: int = 2
-) -> dict[str, Any]:
-    url = f"{NHL_STATS_API_BASE}/{role}/{report}"
-    payload = _safe_get_json(
-        url,
-        params={
-            "isAggregate": "false",
-            "isGame": "false",
-            "cayenneExp": f"playerId={player_id} and seasonId={season_id} and gameTypeId={game_type}",
-            "limit": 1,
-        },
-    )
-    rows = payload.get("data", [])
-    return rows[0] if rows else {}
+PLAYER_REPORT_SORTS: dict[tuple[str, str], list[dict[str, str]]] = {
+    ("skater", "summary"): [
+        {"property": "points", "direction": "DESC"},
+        {"property": "goals", "direction": "DESC"},
+        {"property": "assists", "direction": "DESC"},
+        {"property": "playerId", "direction": "ASC"},
+    ],
+    ("skater", "realtime"): [
+        {"property": "hits", "direction": "DESC"},
+        {"property": "playerId", "direction": "ASC"},
+    ],
+    ("skater", "puckPossessions"): [
+        {"property": "satPct", "direction": "DESC"},
+        {"property": "playerId", "direction": "ASC"},
+    ],
+    ("skater", "percentages"): [
+        {"property": "satPct5v5", "direction": "DESC"},
+        {"property": "playerId", "direction": "ASC"},
+    ],
+    ("skater", "timeonice"): [
+        {"property": "timeOnIce", "direction": "DESC"},
+        {"property": "playerId", "direction": "ASC"},
+    ],
+    ("skater", "powerplay"): [
+        {"property": "ppPoints", "direction": "DESC"},
+        {"property": "playerId", "direction": "ASC"},
+    ],
+    ("goalie", "summary"): [
+        {"property": "wins", "direction": "DESC"},
+        {"property": "savePct", "direction": "DESC"},
+        {"property": "playerId", "direction": "ASC"},
+    ],
+    ("goalie", "advanced"): [
+        {"property": "qualityStart", "direction": "DESC"},
+        {"property": "playerId", "direction": "ASC"},
+    ],
+    ("goalie", "savesByStrength"): [
+        {"property": "evSavePct", "direction": "DESC"},
+        {"property": "playerId", "direction": "ASC"},
+    ],
+}
 
 
 def _fetch_league_report(
     role: str, report: str, season_id: str, game_type: int = 2
 ) -> list[dict[str, Any]]:
     """Fetch and cache (1 hr) all league rows for a player report and game type."""
-    key = f"nhl_league_rep_v2_{season_id}_{game_type}_{role}_{report}"
+    key = f"nhl_league_rep_v3_{season_id}_{game_type}_{role}_{report}"
     cached = cache.get(key)
     if cached is not None:
         return cached
 
-    rows: list[dict[str, Any]] = []
-    start = 0
     url = f"{NHL_STATS_API_BASE}/{role}/{report}"
+    cayenne_exp = (
+        f"gameTypeId={game_type} and seasonId<={season_id} and seasonId>={season_id}"
+    )
+    fallback_sort = [
+        {"property": "gamesPlayed", "direction": "DESC"},
+        {"property": "playerId", "direction": "ASC"},
+    ]
+    sort_candidates = [
+        PLAYER_REPORT_SORTS.get((role, report), fallback_sort),
+        fallback_sort,
+    ]
+
+    rows: list[dict[str, Any]] = []
     try:
         with httpx.Client(follow_redirects=True, timeout=15.0) as client:
-            while True:
-                resp = client.get(
-                    url,
-                    params={
-                        "isAggregate": "false",
-                        "isGame": "false",
-                        "cayenneExp": f"seasonId={season_id} and gameTypeId={game_type}",
-                        "start": start,
-                        "limit": 100,
-                    },
-                )
-                if resp.status_code != 200:
-                    break
-                payload = resp.json()
-                batch = payload.get("data") or []
-                total = int(payload.get("total") or 0)
-                if not batch:
-                    break
-                rows.extend(batch)
-                start += len(batch)
-                if (total and start >= total) or len(batch) < 100:
+            for sort_spec in sort_candidates:
+                sort_param = json.dumps(sort_spec, separators=(",", ":"))
+                rows = []
+                start = 0
+                failed = False
+                while True:
+                    resp = client.get(
+                        url,
+                        params={
+                            "isAggregate": "false",
+                            "isGame": "false",
+                            "cayenneExp": cayenne_exp,
+                            "sort": sort_param,
+                            "start": start,
+                            "limit": 100,
+                        },
+                    )
+                    if resp.status_code != 200:
+                        failed = True
+                        break
+                    payload = resp.json()
+                    batch = payload.get("data") or []
+                    total = int(payload.get("total") or 0)
+                    if not batch:
+                        break
+                    rows.extend(batch)
+                    start += len(batch)
+                    if (total and start >= total) or len(batch) < 100:
+                        break
+                if not failed:
                     break
     except (httpx.HTTPError, ValueError):
         pass
@@ -163,6 +210,16 @@ def _fetch_league_report(
     if rows:
         cache.set(key, rows, 3600)
     return rows
+
+
+def _fetch_stats_report(
+    role: str, report: str, player_id: int, season_id: str, game_type: int = 2
+) -> dict[str, Any]:
+    rows = _fetch_league_report(role, report, season_id, game_type)
+    for row in rows:
+        if row.get("playerId") == player_id:
+            return row
+    return {}
 
 
 def _pctile_str(
@@ -452,17 +509,6 @@ def fetch_player_profile(
                 _safe_get_json,
                 f"{NHL_WEB_API_BASE}/v1/edge/goalie-detail/{player_id}/{active_season}/{game_type}",
             )
-            report_futures = {
-                name: pool.submit(
-                    _fetch_stats_report,
-                    "goalie",
-                    name,
-                    player_id,
-                    active_season,
-                    game_type,
-                )
-                for name in ("summary", "advanced", "savesByStrength")
-            }
             league_futures = {
                 name: pool.submit(
                     _fetch_league_report, "goalie", name, active_season, game_type
@@ -475,14 +521,9 @@ def fetch_player_profile(
                 _safe_get_json,
                 f"{NHL_WEB_API_BASE}/v1/edge/skater-detail/{player_id}/{active_season}/{game_type}",
             )
-            report_futures = {
+            league_futures = {
                 name: pool.submit(
-                    _fetch_stats_report,
-                    "skater",
-                    name,
-                    player_id,
-                    active_season,
-                    game_type,
+                    _fetch_league_report, "skater", name, active_season, game_type
                 )
                 for name in (
                     "summary",
@@ -491,14 +532,7 @@ def fetch_player_profile(
                     "percentages",
                     "timeonice",
                     "powerplay",
-                    "penaltykill",
                 )
-            }
-            league_futures = {
-                name: pool.submit(
-                    _fetch_league_report, "skater", name, active_season, game_type
-                )
-                for name in ("summary", "realtime")
             }
             mp_dists_future = pool.submit(
                 get_skater_league_distributions, active_season, game_type
@@ -506,9 +540,12 @@ def fetch_player_profile(
 
         gamelog_raw = gamelog_future.result()
         edge_raw = edge_future.result()
-        reports = {name: fut.result() for name, fut in report_futures.items()}
         money_puck = mp_future.result()
         league_reports = {name: fut.result() for name, fut in league_futures.items()}
+        reports = {
+            name: next((r for r in rows if r.get("playerId") == player_id), {})
+            for name, rows in league_reports.items()
+        }
         mp_dists = mp_dists_future.result() if mp_dists_future else {}
 
     mp_sits = (money_puck.get("situations") or {}) if money_puck else {}

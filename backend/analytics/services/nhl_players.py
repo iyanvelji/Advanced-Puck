@@ -45,7 +45,7 @@ def _fetch_all_pages(
     """
     all_rows_by_id: dict[int, dict] = {}
     start = 0
-    sort_param = json.dumps(sort_spec)
+    sort_param = json.dumps(sort_spec, separators=(",", ":"))
 
     while True:
         resp = client.get(
@@ -103,12 +103,15 @@ def _team_logo_url(team_abbrev: str) -> str:
 def _fetch_rookie_ids(
     client: httpx.Client, season_id: str, game_type: int = 2
 ) -> set[int]:
+    """Fetch all rookie player IDs for the season across all pages."""
     expressions = [
-        f'seasonId={season_id} and gameTypeId={game_type} and isRookie="1"',
-        f"seasonId={season_id} and gameTypeId={game_type} and isRookie=1",
+        f'gameTypeId={game_type} and isRookie="1" and seasonId<={season_id} and seasonId>={season_id}',
+        f"gameTypeId={game_type} and isRookie=1 and seasonId<={season_id} and seasonId>={season_id}",
     ]
     sort_spec = [
         {"property": "points", "direction": "DESC"},
+        {"property": "goals", "direction": "DESC"},
+        {"property": "assists", "direction": "DESC"},
         {"property": "playerId", "direction": "ASC"},
     ]
     for expr in expressions:
@@ -127,14 +130,16 @@ def fetch_and_store_players(
 ) -> tuple[str, int, int, int]:
     active_season = _resolve_season_id(season_id)
     game_type = 3 if game_type == 3 else 2
-    base_expr = f"seasonId={active_season} and gameTypeId={game_type}"
+    base_expr = f"gameTypeId={game_type} and seasonId<={active_season} and seasonId>={active_season}"
 
     skater_sort = [
         {"property": "points", "direction": "DESC"},
         {"property": "goals", "direction": "DESC"},
+        {"property": "assists", "direction": "DESC"},
         {"property": "playerId", "direction": "ASC"},
     ]
     goalie_sort = [
+        {"property": "wins", "direction": "DESC"},
         {"property": "savePct", "direction": "DESC"},
         {"property": "playerId", "direction": "ASC"},
     ]
